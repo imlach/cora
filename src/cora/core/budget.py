@@ -87,6 +87,9 @@ class Budget:
     resolved_model: str | None = None
     # Full diagnostic dump of x-litellm-* headers (last call only).
     litellm_headers: dict[str, str] = field(default_factory=dict)
+    # A model run ended at the completion ceiling, or its text was salvaged:
+    # the posted review may miss findings. Read by incremental re-review.
+    output_incomplete: bool = False
 
     @classmethod
     def from_config(cls, cfg) -> Budget:
@@ -238,6 +241,14 @@ def account_run_usage(budget: Budget, run, *, log, fallback: str) -> None:
         budget.add_usage(PydanticAIUsageAdapter(resolve_run_usage(run)))
     except Exception as exc:  # noqa: BLE001 — accounting must not break a review
         log(f"pydantic-ai usage adapter failed: {exc}")
+    try:
+        from cora.core.spiral import _last_model_response
+
+        last = _last_model_response(run.all_messages())
+        if str(getattr(last, "finish_reason", None) or "").lower() == "length":
+            budget.output_incomplete = True
+    except Exception:  # noqa: BLE001 — a run that never produced messages
+        pass
     try:
         from cora.core.litellm_capture import (
             drain_captured_headers,

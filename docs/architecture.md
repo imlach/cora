@@ -40,9 +40,10 @@ Opt-in, deep mode only (`review/_incremental.py`):
   history, whose diff and tool results describe the old commit.
 - **Gate.** The model reports on each carried finding, but code decides. The
   gate runs last and can only raise the verdict.
-- **Save.** State is written after the review is posted. A cancelled or failed
-  run leaves the previous state, so the next delta starts at the last
-  completed review.
+- **Save.** State is written once, just before the verdict is published. A
+  cancelled or failed run leaves the previous state, so the next delta starts
+  at the last completed review. A completed review that cannot be read with
+  certainty clears the state, so the next one is full.
 
 The entrypoint treats review verdicts and policy skips as completed runs.
 The GitHub comment and check-run carry the review signal; the process exits

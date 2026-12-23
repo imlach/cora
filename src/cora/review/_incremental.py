@@ -2,15 +2,21 @@
 
 Opt-in (`cfg.incremental_review`), deep mode only: quick mode has no tools
 to check a finding against unchanged code, so it neither reads nor writes
-state. Three calls from the pipeline:
+state. Two calls from the pipeline:
 
 - `plan_incremental` (context assembly) compares the stored state with this
   run. Every doubt ends in a full review with a named `fallback_reason`.
-- `apply_incremental_gate` (output) settles the carried findings. The model
-  reports on each one; this code decides. It can only raise the verdict.
-- `save_state` (finalize) runs after the review is posted. Cancelled, failed
-  and skipped runs never get that far, so the next run's delta starts at the
-  last completed review rather than at the last push.
+- `settle_and_save` (output, just before the verdict is published) settles
+  the carried findings and saves the result. The model reports on each
+  finding; this code decides, and it can only raise the verdict. Cancelled,
+  failed and skipped runs never get that far, so the next run's delta starts
+  at the last completed review rather than at the last push.
+
+When anything about a completed review is uncertain, it is forgotten: an empty
+blob replaces the old state and the next review is full. Keeping the old state
+instead would build on a review that never saw the newer findings. Two limits
+remain: a store that is down at save time keeps its old state, and runs of one
+PR must not overlap, because the last to finish wins.
 
 The next round starts from a compact summary, not from the replayed message
 history: that history holds the old commit's whole diff and tool results,
@@ -108,7 +114,7 @@ def _load(run: ReviewRun) -> ReviewState:
         raise StateError("model-changed")
     if state.fingerprint != _fingerprint(run):
         raise StateError("config-changed")
-    if state.mode != "deep" or state.max_iterations < run.max_iterations:
+    if state.max_iterations < run.max_iterations:
         raise StateError("shallower-mode")
     if state.round >= cfg.incremental_max_rounds:
         raise StateError("round-limit")
@@ -179,23 +185,36 @@ def incremental_prompt(run: ReviewRun) -> str:
     )
 
 
-def _settle(run: ReviewRun, base: ReviewState) -> tuple[Finding, ...]:
+def _split_verdict(body: str) -> str:
+    """The review without its verdict word, keeping text on the same line."""
+    verdict = _verdict_line_re(_c.VERDICT_GLYPHS, _c.VERDICT_WORDS).match(body)
+    if not verdict:
+        return body
+    line, _, rest = body[verdict.end() :].partition("\n")
+    return f"{line.strip(' *_:.,—–-')}\n{rest}"
+
+
+def _settle(run: ReviewRun, base: ReviewState) -> tuple[str, list[Finding]]:
     """Decide each carried finding, rewrite the body, raise the verdict.
-    Returns the findings that stay open."""
-    cfg = run.cfg
+    Returns the model's own review text and the findings that stay open."""
     delta = parse_delta(run.delta_raw)
-    body, account = take_account(run.body_to_post)
-    body, dropped = drop_unchanged_code_findings(body, delta)
+    count = len(base.findings)
+    text, account = take_account(_split_verdict(run.body_to_post), count)
+    # An agreeing second opinion is not in the body, but its claims count.
+    _, second = take_account(run.second_opinion_result.body or "", count)
+    for number, claims in second.items():
+        account.setdefault(number, []).extend(claims)
+    text, dropped = drop_unchanged_code_findings(text, delta)
 
     still_open: list[Finding] = []
     open_lines, resolved_lines = [], []
     for number, finding in enumerate(base.findings, 1):
         claims = account.get(number, [])
-        resolved = bool(claims) and all(ok for ok, _ in claims)
+        reasons = [detail for resolved, detail in claims if not resolved]
         proven = finding.severity != "blocker" or any(
-            proves_resolution(evidence, delta) for _, evidence in claims
+            proves_resolution(finding.text, detail, delta) for _, detail in claims
         )
-        if resolved and proven:
+        if claims and not reasons and proven:
             resolved_lines.append(
                 f"- {finding.severity.capitalize()}: {finding.text[:200]} "
                 f"— {claims[0][1] or 'no detail given'}"
@@ -203,30 +222,29 @@ def _settle(run: ReviewRun, base: ReviewState) -> tuple[Finding, ...]:
             continue
         still_open.append(finding)
         marker = "🚨 **Blocker:**" if finding.severity == "blocker" else "⚠️ **Concern:**"
-        why = (
-            "" if any(not ok for ok, _ in claims)
-            else " _(harness note: reported resolved, but without a matching quote from the new code.)_"
-            if claims
-            else " _(harness note: not addressed by this review, so still open.)_"
-        )
-        open_lines.append(f"- {marker} {finding.text}{why}")
+        if reasons:
+            why = f"Still open: {reasons[0][:300] or 'no reason given'}"
+        elif claims:
+            why = "Harness note: reported resolved, but without a matching quote from the new code."
+        else:
+            why = "Harness note: not addressed by this review, so still open."
+        open_lines.append(f"- {marker} {finding.text}\n  - {why}")
 
-    words = [w.lower() for w in cfg.verdict_words]
+    # The default words, because the rest of the pipeline parses only those.
     # An unparsed verdict concludes `neutral`, the same as the middle entry.
+    words = _c.VERDICT_WORDS
     level = words.index(run.verdict) if run.verdict in words else 1
     floor = {"blocker": 2, "concern": 1}
     settled = max([level, *(floor[f.severity] for f in still_open)])
 
-    first = _verdict_line_re(cfg.verdict_glyphs, cfg.verdict_words).match(body)
-    rest = body.partition("\n")[2] if first else body
     parts = [
-        f"{cfg.verdict_glyphs[settled]} {cfg.verdict_words[settled]}",
+        f"{_c.VERDICT_GLYPHS[settled]} {words[settled]}",
         f"_Incremental review (round {run.review_round}) of the changes since "
         f"{base.head_sha}. The verdict covers the whole PR._",
     ]
     if settled > level:
         parts.append(
-            f"_(harness note: verdict raised from {cfg.verdict_words[level]} "
+            f"_(harness note: verdict raised from {words[level]} "
             "because earlier findings are still open.)_"
         )
     if open_lines:
@@ -235,8 +253,8 @@ def _settle(run: ReviewRun, base: ReviewState) -> tuple[Finding, ...]:
         parts.append("**Resolved since then:**\n" + "\n".join(resolved_lines))
     if dropped:
         parts.append(f"_({dropped} non-blocking finding(s) on unchanged code omitted.)_")
-    if rest.strip():
-        parts.append(rest.strip("\n"))
+    if text.strip():
+        parts.append(text.strip("\n"))
     run.body_to_post = "\n\n".join(parts)
     run.verdict = words[settled]
     run.iter_log(
@@ -244,65 +262,63 @@ def _settle(run: ReviewRun, base: ReviewState) -> tuple[Finding, ...]:
         f"round={run.review_round} resolved={len(resolved_lines)} "
         f"open={len(still_open)} verdict_raised={str(settled > level).lower()}"
     )
-    # New findings and prose only; the harness lines above are not the model's.
-    run.review_summary = f"{base.summary} {summary_of(chr(10) + rest)}".strip()
-    return (*still_open, *parse_findings(rest))
+    return text, still_open
 
 
-def apply_incremental_gate(run: ReviewRun) -> None:
-    """Record this review's open findings; on an incremental one, settle the
-    carried findings first. Runs after the CI and retraction gates, so
-    neither can lower a verdict that a carried blocker holds up."""
+def settle_and_save(run: ReviewRun) -> None:
+    """Settle carried findings, then remember this review. Runs after the CI
+    and retraction gates, so neither can lower a verdict that a carried
+    blocker holds up, and before the verdict is published: a run killed after
+    publishing must not leave older state for the next one."""
     if not _enabled(run):
         return
     parsed = run.verdict is not None
-    if run.incremental_base is not None:
-        findings = _settle(run, run.incremental_base)
+    base = run.incremental_base
+    if base is not None:
+        text, still_open = _settle(run, base)
     else:
-        findings = parse_findings(run.body_to_post)
-        run.review_summary = summary_of(run.body_to_post)
-    if not parsed:
-        return
-    blocked = run.verdict == run.cfg.verdict_words[2].lower()
-    if blocked and all(f.severity != "blocker" for f in findings):
-        # A red verdict with no recognisable blocker bullet still has to
-        # block the next round, so carry the review text itself.
-        prose = " ".join(run.body_to_post.partition("\n")[2].split())
-        findings = (Finding("blocker", prose[:1_000] or "(no detail given)"), *findings)
-    # Blockers first, so the count cap in `save_state` can only cut concerns.
-    run.open_findings = tuple(
-        sorted(dict.fromkeys(findings), key=lambda f: f.severity)
+        text, still_open = _split_verdict(run.body_to_post), []
+    new = parse_findings(text, clean=run.verdict == _c.VERDICT_WORDS[0])
+    findings = None if new is None else tuple(dict.fromkeys((*still_open, *new)))
+    blocked = run.verdict == _c.VERDICT_WORDS[2]
+    certain = (
+        parsed
+        and findings is not None
+        and not (blocked and all(f.severity != "blocker" for f in findings))
+        and not run.budget.output_incomplete
+        and run.head_sha
+        and run.merge_base_sha
     )
-
-
-def save_state(run: ReviewRun) -> None:
-    """Remember this completed review. Soft-fails: the review is posted."""
-    if run.open_findings is None or not run.head_sha or not run.merge_base_sha:
-        return
-    from cora import __version__
-
-    try:
-        blob = encode_state(
-            ReviewState(
-                repo=run.repo,
-                pr_number=run.pr_number,
-                head_sha=run.head_sha,
-                base_sha=run.merge_base_sha,
-                verdict=run.verdict or "",
-                findings=run.open_findings[:100],
-                round=run.review_round,
-                mode=run.mode,
-                max_iterations=run.max_iterations,
-                model=run.model,
-                fingerprint=_fingerprint(run),
-                cora_version=__version__,
-                summary=run.review_summary[:4_000],
-            ),
-            max_bytes=run.cfg.review_state_max_bytes,
+    # An empty blob makes the next review full.
+    blob = b""
+    if certain:
+        summary = f"{base.summary if base else ''} {summary_of(text)}".strip()
+        blob = _encode(run, findings, summary)
+    if not blob:
+        run.iter_log(
+            f"agent_review state pr_number={run.pr_number} outcome=forgotten "
+            "(the next review will be full)"
         )
-        if blob is None:
-            print("::warning::review state is over the size cap, not saved")
-            return
+    try:
         _bounded(lambda: run.review_state.save(run.repo, run.pr_number, blob))
     except Exception as exc:  # noqa: BLE001
         print(f"::warning::review-state save failed: {type(exc).__name__}")
+
+
+def _encode(run: ReviewRun, findings: tuple[Finding, ...], summary: str) -> bytes:
+    return encode_state(
+        ReviewState(
+            repo=run.repo,
+            pr_number=run.pr_number,
+            head_sha=run.head_sha,
+            base_sha=run.merge_base_sha,
+            verdict=run.verdict,
+            findings=findings,
+            round=run.review_round,
+            max_iterations=run.max_iterations,
+            model=run.model,
+            fingerprint=_fingerprint(run),
+            summary=summary[:4_000],
+        ),
+        max_bytes=run.cfg.review_state_max_bytes,
+    )

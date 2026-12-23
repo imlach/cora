@@ -41,7 +41,7 @@ ENV SETUPTOOLS_SCM_PRETEND_VERSION=${CORA_VERSION}
 
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
-RUN pip install .
+RUN pip install ".[redis]"
 
 RUN useradd --create-home --shell /bin/bash cora
 USER cora
@@ -53,6 +53,6 @@ FROM base AS dev
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 COPY tests ./tests
-RUN pip install -e ".[dev,otel]"
+RUN pip install -e ".[dev,otel,redis]"
 
 CMD ["bash"]

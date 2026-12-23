@@ -69,10 +69,13 @@ _COMPARE_TIMEOUT_S = 15
 
 
 def _compare(repo: str, base: str, head: str, *args: str) -> str:
-    return run(
+    # Bytes, not `text=True`: that turns a carriage return inside a changed
+    # line into a newline, which lets PR content forge diff headers.
+    proc = subprocess.run(
         ["gh", "api", *args, f"/repos/{repo}/compare/{quote(base, safe='')}...{head}"],
-        timeout=_COMPARE_TIMEOUT_S,
+        capture_output=True, check=True, timeout=_COMPARE_TIMEOUT_S,
     )
+    return proc.stdout.decode("utf-8", "replace")
 
 
 def fetch_merge_base(repo: str, base_ref: str, head_sha: str) -> str:

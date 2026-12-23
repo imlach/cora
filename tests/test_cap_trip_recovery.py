@@ -83,7 +83,9 @@ class _ElicitUsage:
     tool_calls = 0
 
 
-def _build_agent(*, elicited: str, dangling: bool = False, run_raises=None):
+def _build_agent(
+    *, elicited: str, dangling: bool = False, run_raises=None, trip=None, messages=None
+):
     """A fake Agent whose iter loop always trips the iteration cap.
 
     Returns `(agent, calls)` — `calls` records the elicitation turn so a
@@ -92,7 +94,7 @@ def _build_agent(*, elicited: str, dangling: bool = False, run_raises=None):
     from pydantic_ai.exceptions import UsageLimitExceeded
 
     calls: dict = {}
-    messages = _messages(dangling=dangling)
+    messages = messages or _messages(dangling=dangling)
 
     class _AgentRun:
         result = None
@@ -107,7 +109,7 @@ def _build_agent(*, elicited: str, dangling: bool = False, run_raises=None):
             return self._gen()
 
         async def _gen(self):
-            raise UsageLimitExceeded(
+            raise trip or UsageLimitExceeded(
                 "The next request would exceed the request_limit of 16"
             )
             yield  # pragma: no cover — makes this an async generator
@@ -196,6 +198,33 @@ def test_cap_trip_elicits_a_verdict_instead_of_dying():
     # (`t1-classifier-large`) rather than reporting a failure.
     assert terminated is None
     assert tools == ["git_show", "grep_repo"]
+
+
+def test_salvaged_t1_text_is_marked_incomplete():
+    """A re-draw that fails too leaves the truncated turn. It is posted, but
+    incremental re-review must not take it for a complete review."""
+    from pydantic_ai.exceptions import UnexpectedModelBehavior
+    from pydantic_ai.messages import (
+        ModelRequest,
+        ModelResponse,
+        TextPart,
+        UserPromptPart,
+    )
+
+    ceiling = UnexpectedModelBehavior("Model token limit (1) exceeded while generating")
+    agent, _calls = _build_agent(
+        elicited="", trip=ceiling, run_raises=ceiling,
+        messages=[
+            ModelRequest(parts=[UserPromptPart(content="review")]),
+            ModelResponse(parts=[TextPart(content="🔴 needs changes, cut")]),
+        ],
+    )
+    budget = _budget()
+
+    body, terminated, _tools = _run_t1(agent, budget=budget)
+
+    assert (body, terminated) == ("🔴 needs changes, cut", None)
+    assert budget.output_incomplete
 
 
 def test_elicitation_forbids_tools_and_allows_exactly_one_request():

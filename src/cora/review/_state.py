@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from cora.core.budget import Budget
-from cora.core.incremental import Finding, ReviewState
+from cora.core.incremental import ReviewState
 from cora.providers.review_state import NullReviewStateStore, ReviewStateStore
 from cora.result import ReviewResult
 from cora.second_opinion import SecondOpinionResult
@@ -112,9 +112,6 @@ class ReviewRun:
     review_round: int = 0
     merge_base_sha: str = ""
     delta_raw: str = ""
-    # None until a parsed verdict exists, which is what allows a save.
-    open_findings: tuple[Finding, ...] | None = None
-    review_summary: str = ""
 
     # ── tier dispatch ───────────────────────────────────────────────
     budget: Budget | None = None

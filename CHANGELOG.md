@@ -20,10 +20,12 @@ versions (e.g. `0.0.0.dev60+g257737d`).
   completed deep review, the next one checks the open findings and the changes
   since that commit instead of the whole PR. A carried blocker keeps the
   verdict at `needs changes` until the review quotes the new code that
-  resolves it. Needs a store (`CORA_REVIEW_STATE_URL`, `redis` extra); any
+  resolves it. A review that cannot be read with certainty is forgotten, so
+  the next one is full. Needs a store (`CORA_REVIEW_STATE_URL`, `redis` extra); any
   store problem, rebase, base merge, large delta or config change falls back
   to a full review. `CORA_FORCE_FULL_REVIEW` forces one. `ReviewResult` gains
-  `review_scope`, `fallback_reason` and `review_round`.
+  `review_scope`, `fallback_reason` and `review_round`. The container image
+  includes the `redis` extra.
 - Opt-in `CORA_NO_PROGRESS_TOOL_LIMIT` stops a sequence of identical successful
   read-tool calls with unchanged arguments and results. The next request must
   conclude from the existing trajectory. Failed tools and changed evidence do

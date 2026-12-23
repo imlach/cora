@@ -79,7 +79,7 @@ A review is full, with the reason in the log and in
 
 | Reason | Cause |
 | --- | --- |
-| `no-store`, `no-state`, `store-error` | Nothing usable was loaded |
+| `no-store`, `no-state`, `store-error` | Nothing usable was loaded, or the last review was forgotten (see below) |
 | `state-invalid`, `schema-changed` | The stored state failed validation |
 | `model-changed`, `config-changed` | Another model, system prompt or tier setup |
 | `shallower-mode` | The last review had a smaller tool budget |
@@ -91,11 +91,33 @@ A review is full, with the reason in the log and in
 | `no-head-sha`, `compare-failed` | The commits could not be compared |
 
 Open blockers and concerns carry over; notes do not. A blocker counts as
-resolved only when the review quotes a line of the new code from a file in the
-delta, which cora checks. Otherwise it stays open and the verdict stays
-`needs changes`. A wrong blocker that no code change can resolve therefore
-needs a forced full review, or clears at the round limit. New non-blocking
-findings on unchanged code are left out of the comment.
+resolved only when the review says so without qualification and quotes one
+whole added line from a file in the delta. If the finding names files in the
+delta, the line must come from one of them. For a fix that only deletes code
+in such a file, a line next to the deletion will do, and a deleted file needs
+no quote. Otherwise the blocker stays open and the verdict stays
+`needs changes`. New non-blocking findings on unchanged code are left out of
+the comment.
+
+cora forgets a review it cannot read with certainty, and the next one is full
+(`no-state`). That covers findings outside the documented bullet format
+(nested bullets and trailing text included), blockers that withdraw
+themselves, truncated output, state over the size cap, and a failed lookup of
+the merge base. A custom prompt must keep the packaged output format to
+benefit from incremental reviews.
+
+Limits:
+
+- **Run one review per PR at a time**, for example with a workflow
+  `concurrency` group per PR. The last run to finish wins, so an older run
+  that finishes late replaces newer state.
+- The quote shows that the code is new and where it is. It does not show that
+  it fixes the finding; that is the model's judgement.
+- If the store is down when a review is saved, older state stays. The next
+  review then builds on it and does not know the unsaved findings.
+- A wrong blocker that no code change can resolve, or one fixed in another
+  file than the one it names, needs a forced full review or the round limit.
+- A finding the model raises again in other words is listed twice.
 
 ## Trigger Policy
 

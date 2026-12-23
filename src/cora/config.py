@@ -329,7 +329,7 @@ class ReviewerConfig:
     # review is full. Credentials stay out of the URL and out of repr().
     incremental_review: bool = _c.INCREMENTAL_REVIEW
     force_full_review: bool = _c.FORCE_FULL_REVIEW
-    review_state_url: str | None = None
+    review_state_url: str | None = field(default=None, repr=False)
     review_state_username: str | None = None
     review_state_password: str | None = field(default=None, repr=False)
     review_state_ttl_s: int = _c.REVIEW_STATE_TTL_S

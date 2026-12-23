@@ -21,7 +21,7 @@ below is the whole control flow:
     _context    concurrent prefetches, retrieval pre-pack, prompt assembly
     _incremental  opt-in re-review of the delta since the last completed
                 review: scope decision (called from `_context`), carried-
-                finding gate (`_output`), state save (`_finalize`)
+                finding gate and state save (`_output`)
     _tiers      quick call / deep loop, escalation ladder, second opinion
     _output     leak pipeline, observability trail, CI-verdict gate
                 (`_ci_gate`, issue #23 — pre-check-post), verdict parse

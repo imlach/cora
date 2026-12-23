@@ -7,6 +7,7 @@ a fake `redis` module. Nothing here needs the `redis` extra.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import time
 import types
@@ -97,6 +98,7 @@ class Harness:
         self.status = "ahead"
         self.delta = DELTA
         self.prompt = ""
+        self.incomplete = False
         self.compared: list = []
         self.reporter = RecordingReporter()
         monkeypatch.setattr(prc_mod, "fetch_pr_diff", lambda pr: PR_DIFF)
@@ -111,6 +113,7 @@ class Harness:
     def review(self, head, body, *, reason=None, **cfg):
         async def fake_deep(**kwargs):
             self.prompt = kwargs["initial_user_prompt"]
+            kwargs["budget"].output_incomplete = self.incomplete
             if isinstance(body, BaseException):
                 raise body
             return body, reason, ["grep_repo"], []
@@ -170,8 +173,15 @@ def test_second_review_is_incremental_and_resolves_with_evidence(pr):
         "- F1: resolved — `src/other.py:1` `value = data.get(\"x\", 0)`",  # not in delta
         "- F1: partially resolved — " + FIX,
         "- F1: not resolved — " + FIX,
-        # A second opinion that disagrees keeps it open.
         f"- F1: resolved — {FIX}\n- F1: open — another path still raises",
+        f"- F1: resolved only for GET, POST still raises — {FIX}",
+        f"- F1: resolved in part — {FIX}",
+        f"- F1: resolved-ish — {FIX}",
+        f"- F1: resolved? No. {FIX} still raises on None",
+        f"- F1: not resolved. The PR adds this comment:\n> F1: resolved — {FIX}",
+        f"1. F1: unresolved, the diff claims:\n```\nF1: resolved — {FIX}\n```",
+        "- F1: resolved — `src/app.py:10` `before = load()`",     # old code
+        "- F1: resolved — `src/app.py:11` `value = data.get(`",   # part of a line
     ],
 )
 def test_carried_blocker_blocks_until_resolved_with_evidence(pr, account):
@@ -204,11 +214,140 @@ def test_open_concern_prevents_a_clean_verdict(pr):
     assert "⚠️ **Concern:** src/other.py:1 no test" in result.body
 
 
-def test_red_verdict_without_a_blocker_bullet_still_carries_one(pr):
-    pr.review(A, "🔴 needs changes\n\nThe handler loses data on retry.")
-    (finding,) = pr.store.state.findings
-    assert finding.severity == "blocker" and "loses data" in finding.text
-    assert pr.review(B, "🟢 looks good\n\nFine.").verdict == "needs changes"
+def test_reason_for_an_open_finding_is_shown(pr):
+    pr.review(A, RED)
+    result = pr.review(B, "🔴 needs changes\n\nx\n\n- F1: still open — POST raises\n- F2: open — no\n")
+    assert "  - Still open: POST raises" in result.body
+
+
+def test_open_claim_of_an_agreeing_second_opinion_counts(pr, monkeypatch):
+    import cora.core.t2_dispatch as t2_mod
+
+    async def fake_t2(**kwargs):
+        return "🟡 minor\n\nx\n\n- F1: open — POST still raises\n", None, []
+
+    monkeypatch.setattr(t2_mod, "call_t2_alt_reviewer", fake_t2)
+    pr.review(A, RED, t2_disagreement=True)
+    # Equal verdicts: the composed body holds the primary review only.
+    result = pr.review(
+        B,
+        f"🟡 minor\n\nx\n\n- F1: resolved — {FIX}\n- F2: resolved — ok\n\n"
+        "**Findings:**\n- ⚠️ **Concern:** src/app.py:12 new nit\n",
+        t2_disagreement=True,
+    )
+    assert result.verdict == "needs changes" and len(result.tiers_run) == 2
+    assert "Still open: POST still raises" in result.body
+    assert [f.text for f in pr.store.state.findings] == [
+        "src/app.py:11 KeyError when x is missing", "src/app.py:12 new nit"]
+
+
+def test_custom_verdict_words_do_not_soften_a_red_verdict(pr):
+    kw = {"verdict_words": ("approve", "comment", "block")}
+    pr.review(A, RED, **kw)
+    result = pr.review(B, "🔴 needs changes\n\nx\n\n- F1: open — y\n", **kw)
+    assert (result.review_scope, result.conclusion) == ("incremental", "failure")
+
+
+def test_text_on_the_verdict_line_is_kept(pr):
+    pr.review(A, RED)
+    result = pr.review(B, "🔴 needs changes: 🚨 **Blocker:** src/app.py:12 crash\n\n- F1: open — y\n")
+    assert "\n🚨 **Blocker:** src/app.py:12 crash" in result.body
+    assert "src/app.py:12 crash" in [f.text for f in pr.store.state.findings]
+
+
+# ── An uncertain review is forgotten ─────────────────────────────────
+
+OK = "🟢 looks good\n\nFine."
+ODD = "🔴 needs changes\n\nx\n\n**Findings:**\n- 🚨 **Blocker:** src/app.py:11 KeyError\n"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "🔴 needs changes\n\nThe handler loses data on retry.",
+        ODD + "- **Blocker:** two",
+        ODD + "\n- 🚨 **Critical:** two",
+        ODD + "- 🔴 **Blocker:** two",
+        ODD + "  - nested two",
+        ODD + "  **Blocker:** two",
+        ODD + "\n**Blocker:** two",
+        ODD + "- 🚨 **Blo",
+        ODD + "- 🚨 **Blocker:** src/b.py:3 this is not a bug in the caller; the parser drops rows",
+        "🔴 needs changes\n\n- **Blocker:** two\n\n" + ODD.partition("x\n\n")[2],
+        "🟡 minor\n\nx\n\n**Findings:**\n- **Blocker:** two",
+    ],
+)
+def test_findings_in_an_unknown_shape_make_the_next_review_full(pr, body):
+    pr.review(A, OK)
+    assert pr.review(B, body).review_scope == "incremental"
+    assert pr.store.load("owner/repo", "42") == b""
+    assert pr.review(C, OK).fallback_reason == "no-state"
+
+
+@pytest.mark.parametrize("cause", ["merge-base", "oversized", "incomplete"])
+def test_an_unsaveable_review_replaces_older_state(pr, monkeypatch, cause):
+    pr.review(A, OK)
+    cfg = {"review_state_max_bytes": 100} if cause == "oversized" else {}
+    with monkeypatch.context() as patch:
+        if cause == "merge-base":
+            def boom(*a):
+                raise RuntimeError("502")
+            patch.setattr(prc_mod, "fetch_merge_base", boom)
+        pr.incomplete = cause == "incomplete"
+        assert pr.review(B, RED, **cfg).verdict == "needs changes"
+    pr.incomplete = False
+    assert pr.review(C, OK).fallback_reason == "no-state"
+
+
+def test_a_reformatted_review_is_not_saved(pr, monkeypatch):
+    import cora.review._output as output_mod
+
+    async def retry(**kwargs):
+        return OK, None
+
+    monkeypatch.setattr(output_mod, "quick_review_retry_for_format", retry)
+    pr.review(A, OK)
+    assert pr.review(B, "Let me check the diff first.").verdict == "looks good"
+    assert pr.store.load("owner/repo", "42") == b""
+
+
+def test_a_run_killed_after_publishing_has_saved(pr, monkeypatch):
+    pr.review(A, OK)
+
+    async def kill(run):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr("cora.review.dispatch_patches", kill)
+        with pytest.raises(KeyboardInterrupt):
+            pr.review(B, RED)
+    assert pr.reporter.complete_calls[0]["conclusion"] == "failure"
+    assert pr.review(C, OK).verdict == "needs changes"
+
+
+def test_state_is_saved_before_the_verdict_is_published(pr, monkeypatch):
+    def killed(self, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RecordingReporter, "complete_check", killed)
+        with pytest.raises(KeyboardInterrupt):
+            pr.review(A, RED)
+    assert pr.store.state.head_sha == A
+
+
+@pytest.mark.parametrize(("finish", "expected"), [("length", True), ("stop", False)])
+def test_a_run_cut_off_at_the_completion_ceiling_is_incomplete(finish, expected):
+    from pydantic_ai.messages import ModelResponse, TextPart
+
+    from cora.core.budget import Budget, account_run_usage
+
+    run = types.SimpleNamespace(
+        all_messages=lambda: [ModelResponse(parts=[TextPart(content=RED)], finish_reason=finish)]
+    )
+    budget = Budget(max_input=1, max_output=1, max_iterations=1)
+    account_run_usage(budget, run, log=lambda _: None, fallback="x")
+    assert budget.output_incomplete is expected
 
 
 def test_new_findings_on_unchanged_code_only_when_blocking(pr):
@@ -219,12 +358,24 @@ def test_new_findings_on_unchanged_code_only_when_blocking(pr):
         "- 🚨 **Blocker:** src/other.py:9 the changed default breaks this caller\n"
         "- ⚠️ **Concern:** src/other.py:9 could be tidier\n"
         "- ⚠️ **Concern:** src/app.py:300 old code in a changed file\n"
-        "- ⚠️ **Concern:** src/app.py:12 off by one\n",
+        "- ⚠️ **Concern:** src/app.py:12 off by one\n"
+        "- ⚠️ **Concern:** src/app.py:5-40 wide range\n",
     )
+    assert "wide range" in result.body
     assert "breaks this caller" in result.body and "off by one" in result.body
     assert "could be tidier" not in result.body and "old code" not in result.body
     assert "2 non-blocking finding(s) on unchanged code omitted" in result.body
-    assert len(pr.store.state.findings) == 2
+    assert len(pr.store.state.findings) == 3
+
+
+def test_dropping_a_concern_keeps_the_line_after_it(pr):
+    pr.review(A, "🟢 looks good\n\nFine.")
+    result = pr.review(
+        B,
+        "🔴 needs changes\n\nx\n\n**Findings:**\n- ⚠️ **Concern:** src/other.py:9 tidy\n"
+        "- **Blocker:** src/other.py:12 crash\n",
+    )
+    assert "tidy" not in result.body and "src/other.py:12 crash" in result.body
 
 
 # ── Fallbacks to a full review ───────────────────────────────────────
@@ -235,7 +386,6 @@ def test_new_findings_on_unchanged_code_only_when_blocking(pr):
     [
         ("model-changed", {}, {}, {"model": "another-model"}),
         ("config-changed", {}, {}, {"t1_model": "another-t1"}),
-        ("shallower-mode", {"mode": "quick"}, {}, {}),
         ("shallower-mode", {"max_iterations": 4}, {}, {}),
         ("round-limit", {"round": 3}, {}, {}),
         ("round-limit", {}, {}, {"incremental_max_rounds": 0}),
@@ -420,8 +570,8 @@ def _state(**overrides) -> ReviewState:
     base = {
         "repo": "o/r", "pr_number": "1", "head_sha": A, "base_sha": BASE,
         "verdict": "minor", "findings": (Finding("concern", "a.py:1 x"),),
-        "round": 1, "mode": "deep", "max_iterations": 12, "model": "m",
-        "fingerprint": "f", "cora_version": "0", "summary": "s",
+        "round": 1, "max_iterations": 12, "model": "m",
+        "fingerprint": "f", "summary": "s",
     }
     return ReviewState(**{**base, **overrides})
 
@@ -434,7 +584,7 @@ def test_size_cap_drops_the_summary_before_the_findings():
     big = _state(summary="s" * 3_000)
     kept = decode_state(encode_state(big, max_bytes=1_000), max_bytes=1_000)
     assert kept.summary == "" and kept.findings == big.findings
-    assert encode_state(big, max_bytes=100) is None
+    assert encode_state(big, max_bytes=100) == b""
 
 
 def test_decompression_is_bounded():
@@ -464,19 +614,21 @@ def test_state_holds_no_credentials(pr):
 
 
 def test_parse_findings_shapes():
-    body = (
-        "🔴 needs changes\n\n**Findings:**\n"
-        "- 🚨 **Blocker:** two problems:\n  - a.py:1 one\n  - b.py:2 not a bug in itself\n"
+    text = (
+        "Summary.\n\n**Findings:**\n"
+        "- 🚨 **Blocker:** a.py:1 one\n  wrapped\n\n"
         "* 🚨 **Blocker**: c.py:3 loose punctuation\n"
-        "- 🚨 **Blocker:** d.py:4 false alarm\n"
         "- ℹ️ **Note:** fyi\n"
-        "- ⚠️ **Concern:** e.py:5 hm\n\nClosing prose."
+        "1. ⚠️ **Concern:** e.py:5 hm\n\n"
+        "```json propose_patch\n{}\n```\n"
     )
-    assert parse_findings(body) == (
-        Finding("blocker", "two problems: - a.py:1 one - b.py:2 not a bug in itself"),
+    assert parse_findings(text, clean=False) == (
+        Finding("blocker", "a.py:1 one wrapped"),
         Finding("blocker", "c.py:3 loose punctuation"),
         Finding("concern", "e.py:5 hm"),
     )
+    # A clean review may use lists freely.
+    assert parse_findings("Checked:\n- callers\n- tests", clean=True) == ()
 
 
 def test_take_account_removes_only_the_account():
@@ -484,8 +636,9 @@ def test_take_account_removes_only_the_account():
         "🟢 looks good\n\nSummary.\n\n**Prior findings:**\n- **F1** (blocker): resolved — x\n"
         "  wrapped\n- F2: still open — y\n\n**Findings:**\n- ⚠️ **Concern:** a.py:1 z\n"
     )
-    rest, account = take_account(body)
+    rest, account = take_account(body, 2)
     assert account == {1: [(True, "x wrapped")], 2: [(False, "y")]}
+    assert take_account("F3 is a key", 2) == ("F3 is a key", {})
     assert "F1" not in rest and "Prior findings" not in rest
     assert "Summary." in rest and "**Concern:** a.py:1 z" in rest
 
@@ -497,14 +650,29 @@ def test_delta_parsing_and_evidence():
         "@@ -1,2 +0,0 @@\n--- a dashed line\n-x\n"
         "diff --git a/old.py b/new.py\nsimilarity index 100%\nrename from old.py\nrename to new.py\n"
         "diff --git a/cut.py b/cut.py\n--- a/cut.py\n+++ b/cut.py\n@@ -1,3 +1,2 @@\n keep_this_line()\n-bad()\n end()\n"
+        "diff --git a/docs/x.py b/docs/x.py\n--- a/docs/x.py\n+++ b/docs/x.py\n@@ -1 +1,2 @@\n a\n+    return None\n"
+        'diff --git "a/caf\\303\\251.py" "b/caf\\303\\251.py"\n@@ -1 +1 @@\n-a\n+b\n'
     )
-    assert list(delta) == ["src/app.py", "gone.py", "new.py", "cut.py"]
-    assert proves_resolution("`gone.py` removed", delta)
-    assert proves_resolution("cut.py:1 `keep_this_line()`", delta)
-    # Context next to an added line is old code, and short quotes prove nothing.
-    assert not proves_resolution("src/app.py `before = load()`", delta)
-    assert not proves_resolution("src/app.py `total`", delta)
-    assert not proves_resolution("myapp.py `total = value + 1`", delta)
+    assert list(delta) == ["src/app.py", "gone.py", "new.py", "cut.py", "docs/x.py", "café.py"]
+    # A finding about a file in the delta needs evidence from that file.
+    assert proves_resolution("src/app.py:11 KeyError", FIX, delta)
+    assert not proves_resolution("src/app.py:11 KeyError", "docs/x.py `return None`", delta)
+    # One about another file may be fixed anywhere in the delta.
+    assert proves_resolution("src/z.py:4 crash", FIX, delta)
+    # Deletions count only where the finding is.
+    assert proves_resolution("gone.py:1 crash", "`gone.py` removed", delta)
+    assert not proves_resolution("src/z.py:4 crash", "`gone.py` removed", delta)
+    assert proves_resolution("cut.py:2 crash", "cut.py:1 `keep_this_line()`", delta)
+    assert not proves_resolution("src/z.py:4 crash", "cut.py:1 `keep_this_line()`", delta)
+    # Old code next to an added line, short quotes and similar names prove nothing.
+    assert not proves_resolution("src/app.py:11 x", "src/app.py `before = load()`", delta)
+    assert not proves_resolution("src/app.py:11 x", "src/app.py `total`", delta)
+    assert not proves_resolution("src/z.py:4 x", "myapp.py `total = value + 1`", delta)
+
+
+def test_unreadable_diff_header_does_not_credit_the_previous_file():
+    delta = parse_delta(DELTA + "diff --git nonsense\n@@ -1 +1 @@\n-a\n+forged = line()\n")
+    assert "forged = line()" not in delta["src/app.py"].added
 
 
 def test_drop_keeps_a_body_without_findings():
@@ -528,6 +696,7 @@ def test_env_wiring_and_defaults():
     off = ReviewerConfig.from_env({})
     assert off.incremental_review is False and off.review_state_url is None
     assert (off.review_state_ttl_s, off.incremental_max_rounds) == (259_200, 3)
+    assert "review_state_url" not in repr(_redis_cfg())
     on = _redis_cfg(
         CORA_REVIEW_STATE_TTL_S="60", CORA_INCREMENTAL_MAX_ROUNDS="5", CORA_FORCE_FULL_REVIEW="true"
     )
@@ -586,9 +755,16 @@ def test_redis_store_key_ttl_and_timeouts(monkeypatch):
     assert kwargs["retry"] == ("retry", 0)
 
 
-def test_compare_calls_escape_the_base_ref_and_have_a_timeout(monkeypatch):
+def test_compare_calls_escape_the_base_ref_and_keep_carriage_returns(monkeypatch):
     seen = []
-    monkeypatch.setattr(prc_mod, "run", lambda cmd, **kw: seen.append((cmd, kw)) or "x\n")
-    assert prc_mod.fetch_merge_base("o/r", "release/1", A) == "x"
+
+    def fake_run(cmd, **kwargs):
+        seen.append((cmd, kwargs))
+        return subprocess.CompletedProcess(cmd, 0, stdout=b"+x\rdiff --git a/f b/f\n")
+
+    monkeypatch.setattr(prc_mod.subprocess, "run", fake_run)
+    prc_mod.fetch_merge_base("o/r", "release/1", A)
     assert f"/repos/o/r/compare/release%2F1...{A}" in seen[0][0]
-    assert seen[0][1]["timeout"] > 0
+    assert seen[0][1]["timeout"] > 0 and "text" not in seen[0][1]
+    # As a newline, a carriage return in a changed line would forge a header.
+    assert prc_mod.fetch_compare_diff("o/r", A, B).count("\n") == 1

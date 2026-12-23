@@ -359,7 +359,7 @@ def _wire(monkeypatch, agent, *, spiral_turn=2):
     )
 
 
-def _run_deep(cfg, logs=None):
+def _run_deep(cfg, logs=None, budget=None):
     from cora.core.budget import Budget
     from cora.core.deep_review import deep_review_call
 
@@ -370,7 +370,7 @@ def _run_deep(cfg, logs=None):
             model_alias="review",
             system_prompt="system",
             initial_user_prompt="prompt",
-            budget=Budget(max_input=0, max_output=0, max_iterations=4),
+            budget=budget or Budget(max_input=0, max_output=0, max_iterations=4),
             timeout_s=30,
             pr_number="42",
             repo="o/r",
@@ -431,10 +431,14 @@ def test_redraw_that_spirals_again_salvages_the_truncated_turn(monkeypatch):
         ),
     )
 
+    from cora.core.budget import Budget
+
     logs: list[str] = []
-    body, reason, _tools, _messages = _run_deep(ReviewerConfig(), logs)
+    budget = Budget(max_input=0, max_output=0, max_iterations=4)
+    body, reason, _tools, _messages = _run_deep(ReviewerConfig(), logs, budget)
 
     assert reason is None
+    assert budget.output_incomplete
     assert body == "Half a review, no verd"
     assert any(
         "event=spiral_redraw" in line and "outcome=spiralled_again" in line

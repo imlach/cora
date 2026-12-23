@@ -7,11 +7,13 @@ has none, so every rule below is testable on plain strings.
   next: zlib-compressed JSON, size-capped in both directions. Loaded bytes
   are untrusted, so `decode_state` bounds decompression and checks every
   field before anything reaches a prompt or an API path.
-- **Findings.** Parsed from the posted body, the only place a review states
-  them. Blockers and concerns are carried between rounds; notes are FYI.
-- **Delta.** `parse_delta` keeps the new side of each hunk, which is what a
-  "resolved" claim must quote and what decides whether a finding is about
-  changed code.
+- **Findings.** Parsed from the review text, the only place a review states
+  them. Text that cannot be read with certainty yields None, and the caller
+  then forgets the review. Notes are FYI and are not carried.
+- **Delta.** `parse_delta` keeps the added lines, which a "resolved" claim
+  must quote, and the line ranges, which decide whether a finding is about
+  changed code. The quote proves that the code is new and where it is, not
+  that it fixes the finding.
 """
 
 from __future__ import annotations
@@ -20,11 +22,10 @@ import json
 import re
 import secrets
 import zlib
-from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field, replace
 
 from cora.core.issue_context import neutralize_boundary_tags
-from cora.core.leak import _BLOCKER_BULLET_BOUNDARY_RE, _is_retracted
+from cora.core.leak import _is_retracted
 
 STATE_SCHEMA = 1
 _MAX_FINDINGS = 100
@@ -59,22 +60,20 @@ class ReviewState:
     verdict: str
     findings: tuple[Finding, ...]
     round: int  # 0 = full review, n = nth consecutive incremental one
-    mode: str
     max_iterations: int
     model: str
     fingerprint: str
-    cora_version: str
     summary: str = ""
 
 
-def encode_state(state: ReviewState, *, max_bytes: int) -> bytes | None:
-    """Compressed JSON, or None when over the cap. The prior-conclusions
+def encode_state(state: ReviewState, *, max_bytes: int) -> bytes:
+    """Compressed JSON, or empty when over the cap. The prior-conclusions
     prose goes first; findings are never trimmed to fit."""
     for candidate in (state, replace(state, summary="")):
         raw = json.dumps({"schema": STATE_SCHEMA, **asdict(candidate)}).encode()
         if len(raw) <= max_bytes:
             return zlib.compress(raw)
-    return None
+    return b""
 
 
 def decode_state(blob: bytes, *, max_bytes: int) -> ReviewState:
@@ -114,12 +113,11 @@ def decode_state(blob: bytes, *, max_bytes: int) -> ReviewState:
 
 # ── Findings ─────────────────────────────────────────────────────────
 
-# Wider than `leak._BLOCKER_LINE_RE`: a blocker with sloppy punctuation
-# must still be carried.
+_BULLET_RE = re.compile(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]")
 _FINDING_RE = re.compile(
-    r"(?:🚨|⚠|ℹ)\ufe0f?\s*\**\s*(Blocker|Concern|Note)\b[\s:*]*", re.IGNORECASE
+    r"[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?"
+    r"(?:🚨\s*\**(Blocker)|⚠\ufe0f?\s*\**(Concern)|ℹ\ufe0f?\s*\**(Note))\b[ \t:*]*"
 )
-_PARAGRAPH_RE = re.compile(r"\n[ \t]*\n(?=\S)")
 _CI_NOTE = "(harness note: CI for this SHA passed"
 
 
@@ -127,46 +125,56 @@ def _one_line(text: str, cap: int = _FINDING_CHAR_CAP) -> str:
     return " ".join(text.split())[:cap]
 
 
-def _finding_spans(body: str) -> Iterator[tuple[str, str, int, int]]:
-    """`(severity, raw_text, start, end)` per finding bullet, nested detail
-    included. Bullets that retract themselves are skipped."""
-    marks = list(_FINDING_RE.finditer(body))
-    starts = []
-    for m in marks:
-        line = body.rfind("\n", 0, m.start()) + 1
-        starts.append(m.start() if re.search(r"\w{2}", body[line : m.start()]) else line)
-    for i, m in enumerate(marks):
-        limit = starts[i + 1] if i + 1 < len(marks) else len(body)
-        paragraph = _PARAGRAPH_RE.search(body, m.end(), limit)
-        end = paragraph.start() if paragraph else limit
-        raw = body[m.end() : end]
-        # Same narrow scope as `detect_blocker`: a nested line that reads as
-        # a retraction must not drop a live blocker.
-        if _is_retracted(_BLOCKER_BULLET_BOUNDARY_RE.split(raw, maxsplit=1)[0]):
+def _blocks(text: str) -> list[tuple[str, str]]:
+    """Split into `(severity, block)`; severity is empty for prose. A finding
+    is its marker line plus indented lines. A bullet without a marker is
+    never folded into the finding above it. `"\\n".join` restores `text`."""
+    blocks: list[tuple[str, list[str]]] = [("", [])]
+    for line in text.split("\n"):
+        if m := _FINDING_RE.match(line):
+            blocks.append(((m[1] or m[2] or m[3]).lower(), [line]))
+        elif blocks[-1][0] and line.strip() and (
+            not line[0].isspace() or _BULLET_RE.match(line)
+        ):
+            blocks.append(("", [line]))
+        else:
+            blocks[-1][1].append(line)
+    return [(severity, "\n".join(lines)) for severity, lines in blocks if lines]
+
+
+def parse_findings(text: str, *, clean: bool) -> tuple[Finding, ...] | None:
+    """The blockers and concerns in a review without its verdict line, or
+    None when they cannot be read with certainty. A review that is not
+    `clean` must list findings in the documented format and nothing after
+    them: anything else could be a blocker in a shape we do not know."""
+    found: list[Finding] = []
+    in_findings = False
+    text = re.sub(r"^```.*?^```[ \t]*$", "", text, flags=re.DOTALL | re.MULTILINE)
+    for severity, block in _blocks(text):
+        if not severity:
+            listed = block if in_findings else block.partition("**Findings:**")[2]
+            bullet = any(_BULLET_RE.match(line) for line in block.split("\n"))
+            if not clean and (bullet or listed.strip()):
+                return None
             continue
-        yield m.group(1).lower(), raw, starts[i], end
+        in_findings = True
+        detail = block[_FINDING_RE.match(block).end() :]
+        # Withdrawn or contradicted in its own text: live or not is a guess.
+        if severity == "blocker" and (_CI_NOTE in detail or _is_retracted(detail)):
+            return None
+        if re.search(r"🚨|\bblocker\b", detail, re.IGNORECASE):
+            return None  # a second finding inside this one
+        if severity != "note":
+            found.append(Finding(severity, _one_line(detail)))
+    if len(found) > _MAX_FINDINGS:
+        return None
+    return tuple(sorted(dict.fromkeys(found), key=lambda f: f.severity))
 
 
-def parse_findings(body: str) -> tuple[Finding, ...]:
-    """Blockers first, then concerns. A blocker the CI gate annotated as
-    contradicted is carried as a concern, matching how that gate treats it."""
-    found = []
-    for severity, raw, _, _ in _finding_spans(body):
-        if severity == "note":
-            continue
-        if _CI_NOTE in raw:
-            severity = "concern"
-        found.append(Finding(severity, _one_line(raw)))
-    found.sort(key=lambda f: f.severity)
-    return tuple(dict.fromkeys(found))[:_MAX_FINDINGS]
-
-
-def summary_of(body: str) -> str:
-    """The prose between the verdict line and the findings."""
-    rest = body.partition("\n")[2]
-    mark = _FINDING_RE.search(rest)
-    rest = rest[: mark.start()] if mark else rest
-    return _one_line(rest.partition("**Findings")[0], 1_000)
+def summary_of(text: str) -> str:
+    """The prose before the findings."""
+    severity, block = _blocks(text)[0]
+    return "" if severity else _one_line(block.partition("**Findings")[0], 1_000)
 
 
 # ── Delta ────────────────────────────────────────────────────────────
@@ -176,124 +184,149 @@ def summary_of(body: str) -> str:
 class DeltaFile:
     deleted: bool = False
     ranges: list[tuple[int, int]] = field(default_factory=list)
-    # Added lines, or the surrounding context for a deletion-only hunk.
-    new_code: str = ""
+    added: set[str] = field(default_factory=set)
+    # Lines around a pure deletion, which has no added line to quote.
+    around_deletion: set[str] = field(default_factory=set)
 
 
 _FILE_RE = re.compile(r'diff --git "?a/(.+?)"? "?b/(?:\1|(.+?))"?$')
 _HUNK_RE = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
+def _unescape(line: str) -> str:
+    """Undo git's octal escaping of non-ASCII paths."""
+    raw = re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8) & 255]), line.encode())
+    return raw.decode("utf-8", "replace")
+
+
 def parse_delta(diff: str) -> dict[str, DeltaFile]:
     files: dict[str, DeltaFile] = {}
     cur = DeltaFile()
     old = new = 0
-    added: list[str] = []
-    context: list[str] = []
+    added: set[str] = set()
+    context: set[str] = set()
     for line in diff.split("\n"):
         if old > 0 or new > 0:
             if line.startswith("\\"):
                 continue
             old -= not line.startswith("+")
             new -= not line.startswith("-")
+            code = " ".join(line[1:].split())
             if line.startswith("+"):
-                added.append(line[1:])
+                added.add(code)
             elif not line.startswith("-"):
-                context.append(line[1:])
+                context.add(code)
             if old <= 0 and new <= 0:
-                cur.new_code += " " + " ".join(" ".join(added or context).split())
-                added, context = [], []
-        elif m := _FILE_RE.match(line):
-            cur = files.setdefault(m.group(2) or m.group(1), DeltaFile())
+                cur.added |= added
+                cur.around_deletion |= set() if added else context
+                added, context = set(), set()
+        elif line.startswith("diff --git "):
+            # An unreadable header must not credit its hunks to the last file.
+            m = _FILE_RE.match(_unescape(line))
+            cur = files.setdefault(m[2] or m[1], DeltaFile()) if m else DeltaFile()
         elif line.startswith("deleted file mode"):
             cur.deleted = True
         elif m := _HUNK_RE.match(line):
-            old, new = int(m.group(1) or 1), int(m.group(3) or 1)
-            start = int(m.group(2))
+            old, new = int(m[1] or 1), int(m[3] or 1)
+            start = int(m[2])
             cur.ranges.append((start, start + new))
     return files
 
 
-def _mentions(text: str, delta: dict[str, DeltaFile]) -> Iterator[tuple[DeltaFile, list[int]]]:
-    """Delta files `text` cites by path or basename, with any line numbers."""
-    for path, changed in delta.items():
+def _cited(text: str, delta: dict[str, DeltaFile]) -> dict[str, list[tuple[int, int]]]:
+    """Delta files `text` names by path or basename, with any line ranges."""
+    cited = {}
+    for path in delta:
         names = "|".join(re.escape(n) for n in (path, path.rsplit("/", 1)[-1]))
-        cited = re.findall(rf"(?<![\w./-])(?:{names})(?![\w/-])(?::L?(\d+))?", text)
-        if cited:
-            yield changed, [int(n) for n in cited if n]
+        hits = re.findall(
+            rf"(?<![\w./-])(?:{names})(?![\w/-])(?::L?(\d+)(?:[-–]L?(\d+))?)?", text
+        )
+        if hits:
+            cited[path] = [(int(a), int(b or a)) for a, b in hits if a]
+    return cited
 
 
 def cites_delta(text: str, delta: dict[str, DeltaFile]) -> bool:
     """True when `text` cites changed code: a file in the delta and, if it
     names lines, at least one inside a hunk."""
     return any(
-        not lines or any(a <= n <= b for n in lines for a, b in changed.ranges)
-        for changed, lines in _mentions(text, delta)
+        not lines or any(a <= hi and lo <= b for lo, hi in lines for a, b in delta[path].ranges)
+        for path, lines in _cited(text, delta).items()
     )
 
 
-_QUOTE_RE = re.compile(r"(`+)(.+?)\1", re.DOTALL)
+_QUOTE_RE = re.compile(r"(`+)(.+?)\1")
 
 
-def proves_resolution(evidence: str, delta: dict[str, DeltaFile]) -> bool:
-    """True when `evidence` names a file in the delta and quotes its new
-    code. A deleted file has none, so naming it is enough."""
-    quotes = [" ".join(q.split()) for _, q in _QUOTE_RE.findall(evidence)]
-    return any(
-        changed.deleted
-        or any(len(q.replace(" ", "")) >= 8 and q in changed.new_code for q in quotes)
-        for changed, _ in _mentions(evidence, delta)
-    )
+def proves_resolution(finding: str, evidence: str, delta: dict[str, DeltaFile]) -> bool:
+    """True when `evidence` names a file in the delta and quotes one whole
+    added line of it. If the finding cites files in the delta, it must be one
+    of those. Only there can a fix consist of deleting code: the quote may
+    then be a line next to a pure deletion, or the file may be gone."""
+    quotes = {" ".join(q.split()) for _, q in _QUOTE_RE.findall(evidence)}
+    quotes = {q for q in quotes if len(q.replace(" ", "")) >= 8}
+    blamed = _cited(finding, delta)
+    for path in _cited(evidence, delta):
+        changed = delta[path]
+        if path in blamed:
+            if changed.deleted or quotes & (changed.added | changed.around_deletion):
+                return True
+        elif not blamed and quotes & changed.added:
+            return True
+    return False
 
 
 # ── The model's account of carried findings ──────────────────────────
 
-_ACCOUNT_RE = re.compile(
-    r"^[ \t>*-]*F(\d+)\b[ \t*]*(?:\([^)\n]*\))?[ \t:*—–-]*(?:still[ ]+)?"
-    r"(resolved|open)\b[ \t:*—–-]*",
-    re.IGNORECASE | re.MULTILINE,
+_ACCOUNT_RE = re.compile(r"[^A-Za-z]*F(\d+)\b(.*)")
+_RESOLVED_RE = re.compile(
+    r"[ \t*]*(?:\([^)]*\))?[ \t:*—–-]*resolved\**[ \t]*(?:[—–:]|-(?=\s)|$)", re.IGNORECASE
 )
 _ACCOUNT_HEADING_RE = re.compile(r"^\W*Prior findings\W*$\n?", re.IGNORECASE | re.MULTILINE)
-_ACCOUNT_END_RE = re.compile(r"\n[ \t]*\n|\n(?=\*\*|#|<)")
+
+Account = dict[int, list[tuple[bool, str]]]
 
 
-def take_account(body: str) -> tuple[str, dict[int, list[tuple[bool, str]]]]:
-    """Remove the per-finding account from `body` and return it as
-    `{number: [(resolved, evidence), …]}`. Anything other than a plain
-    "resolved" or "open" is no account at all. A number appears twice when a
-    second opinion's review is folded into the body."""
-    account: dict[int, list[tuple[bool, str]]] = {}
-    kept, pos = [], 0
-    marks = list(_ACCOUNT_RE.finditer(body))
-    for i, m in enumerate(marks):
-        limit = marks[i + 1].start() if i + 1 < len(marks) else len(body)
-        stops = [
-            s.start()
-            for s in (r.search(body, m.end(), limit) for r in (_ACCOUNT_END_RE, _FINDING_RE))
-            if s
-        ]
-        end = min(stops, default=limit)
-        account.setdefault(int(m.group(1)), []).append(
-            (m.group(2).lower() == "resolved", _one_line(body[m.end() : end]))
-        )
-        kept.append(body[pos : m.start()])
-        pos = end
-    kept.append(body[pos:])
-    return _ACCOUNT_HEADING_RE.sub("", "".join(kept)), account
+def take_account(text: str, count: int) -> tuple[str, Account]:
+    """Remove the account of findings 1 to `count` and return it as
+    `{number: [(resolved, detail), …]}`. Every line that starts with a finding
+    number is a claim. It says "resolved" only when that bare word is followed
+    by a dash, a colon or nothing; any other wording leaves the finding open."""
+    account: Account = {}
+    kept: list[str] = []
+    claim: list[str] | None = None
+    claims: list[tuple[int, list[str]]] = []
+    for line in text.split("\n"):
+        if (m := _ACCOUNT_RE.match(line)) and 1 <= int(m[1]) <= count:
+            claim = [m[2]]
+            claims.append((int(m[1]), claim))
+        elif claim and line[:1].isspace() and line.strip() and not _FINDING_RE.match(line):
+            claim.append(line)
+        else:
+            claim = None
+            kept.append(line)
+    for number, lines in claims:
+        resolved = _RESOLVED_RE.match(lines[0])
+        detail = "\n".join(lines)[resolved.end() if resolved else 0 :]
+        # Without the siren, quoted text cannot read as a live blocker.
+        detail = _one_line(detail.replace("🚨", "")).lstrip(" :*—–-")
+        detail = re.sub(r"^(?:still )?open\b[ :*—–-]*", "", detail, flags=re.IGNORECASE)
+        account.setdefault(number, []).append((bool(resolved), detail))
+    return _ACCOUNT_HEADING_RE.sub("", "\n".join(kept)), account
 
 
-def drop_unchanged_code_findings(body: str, delta: dict[str, DeltaFile]) -> tuple[str, int]:
+def drop_unchanged_code_findings(text: str, delta: dict[str, DeltaFile]) -> tuple[str, int]:
     """Remove non-blocking findings that are not about the delta."""
-    drop = [
-        (start, end)
-        for severity, raw, start, end in _finding_spans(body)
-        if severity != "blocker" and not cites_delta(raw, delta)
+    blocks = _blocks(text)
+    kept = [
+        (severity, block)
+        for severity, block in blocks
+        if severity in ("", "blocker") or cites_delta(block, delta)
     ]
-    for start, end in reversed(drop):
-        body = body[:start] + body[end:].lstrip("\n")
-    if drop and not _FINDING_RE.search(body):
-        body = body.replace("**Findings:**", "")
-    return body, len(drop)
+    text = "\n".join(block for _, block in kept)
+    if len(kept) < len(blocks) and not any(severity for severity, _ in kept):
+        text = text.replace("**Findings:**", "")
+    return text, len(blocks) - len(kept)
 
 
 # ── Prompt ───────────────────────────────────────────────────────────
@@ -344,8 +377,10 @@ Directly after the summary, account for every open finding, one line each:
 - F1: resolved — `path/to/file.py:42` `the exact new line that resolves it`
 - F2: open — why it still stands
 
-"resolved" on a blocker needs the path of a file in the diff above and one
-line quoted exactly from its new code (for a pure deletion, a line next to
-it). The harness checks the quote. A finding with no line, or a blocker
-without a matching quote, stays open. Do not repeat these findings under
+Write exactly "resolved —" or "open —". For a blocker, "resolved" needs the
+path of a file in the diff above and one whole added line quoted from it. If
+the finding names a file in the diff, use that file; where its fix only
+deletes code, quote a whole line next to the deletion. The harness checks
+this. Any other wording, a missing line or a quote that does not match leaves
+the finding open. Do not repeat these findings under
 **Findings:**; that section is for new ones."""
