@@ -35,10 +35,10 @@ unrelated package — so pin to a released tag:
 
 ```bash
 # Container (primary): run it in CI or self-hosted
-docker pull ghcr.io/imlach/cora:0.1.0
+docker pull ghcr.io/imlach/cora:0.1.16
 
 # Library / CLI: install from the tag (import path is `cora`)
-pip install "git+https://github.com/imlach/cora@v0.1.0"
+pip install "git+https://github.com/imlach/cora@v0.1.16"
 ```
 
 Wheel and sdist are also attached to each
