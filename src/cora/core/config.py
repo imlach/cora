@@ -704,3 +704,22 @@ DASHBOARD_PATH = os.environ.get("GRAFANA_DASHBOARD_PATH", "")
 NO_PROGRESS_TOOL_LIMIT = 0
 CONCLUSION_REASONING_EFFORT: str | None = None
 NO_PROGRESS_EVIDENCE_LIMIT = 0
+
+# ── Incremental re-review (see review/_incremental.py) ───────────────
+# Opt-in. With a review-state store, a deep review after a completed one
+# checks the open findings and the changes since it, not the whole PR.
+INCREMENTAL_REVIEW = False
+# Ignore stored state for this run and review the whole PR.
+FORCE_FULL_REVIEW = False
+REVIEW_STATE_TTL_S = 259_200
+# Connect and read timeout; one store call is cut off at twice this.
+REVIEW_STATE_TIMEOUT_S = 2.0
+# Cap on the state's JSON, before compression and after decompression.
+REVIEW_STATE_MAX_BYTES = 256_000
+# Consecutive incremental rounds before a full review is forced. Bounds how
+# long a miss in the last full review can go unseen.
+INCREMENTAL_MAX_ROUNDS = 3
+# A delta over this share of the PR diff gets a full review, except under
+# the floor: on a small PR every fix is a large share.
+INCREMENTAL_MAX_DELTA_RATIO = 0.5
+INCREMENTAL_DELTA_FLOOR_CHARS = 8_000

@@ -15,6 +15,7 @@ import re
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 from cora.core.config import (
     CHECK_RUN_NAME,
@@ -59,6 +60,36 @@ def fetch_pr_metadata(pr_number: str) -> dict:
 
 def fetch_pr_diff(pr_number: str) -> str:
     return run(["gh", "pr", "diff", pr_number])
+
+
+# ── Commit comparison (incremental re-review) ────────────────────────
+# Asked of the API, not of git: a CI checkout is shallow, so the last
+# reviewed commit is usually not there. All three raise on failure.
+_COMPARE_TIMEOUT_S = 15
+
+
+def _compare(repo: str, base: str, head: str, *args: str) -> str:
+    return run(
+        ["gh", "api", *args, f"/repos/{repo}/compare/{quote(base, safe='')}...{head}"],
+        timeout=_COMPARE_TIMEOUT_S,
+    )
+
+
+def fetch_merge_base(repo: str, base_ref: str, head_sha: str) -> str:
+    return _compare(
+        repo, base_ref, head_sha, "--jq", ".merge_base_commit.sha"
+    ).strip()
+
+
+def fetch_compare_status(repo: str, old_sha: str, new_sha: str) -> str:
+    """`ahead` exactly when `old_sha` is an ancestor of `new_sha`."""
+    return _compare(repo, old_sha, new_sha, "--jq", ".status").strip()
+
+
+def fetch_compare_diff(repo: str, old_sha: str, new_sha: str) -> str:
+    return _compare(
+        repo, old_sha, new_sha, "-H", "Accept: application/vnd.github.diff"
+    )
 
 
 def fetch_author_association(repo: str, pr_number: str) -> str:

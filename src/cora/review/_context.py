@@ -6,7 +6,9 @@ pretrigger, then folds the results — capped diff, capped PR body,
 CLAUDE.md, retrieval pre-pack (skipped for bot authors and
 classifier-trivial PRs), failing-CI detail, dep-bump release notes,
 linked-issue context (`core/issue_context.py`) — into the initial user
-prompt via `assemble_initial_user_prompt`.
+prompt via `assemble_initial_user_prompt`. With incremental re-review on,
+`_incremental` decides here whether the diff is the PR's or only the delta
+since the last completed review.
 
 A failed diff fetch is the one hard skip here (`cancelled`, transient —
 re-push to retry); retrieval and every enrichment soft-fail to a leaner
@@ -24,6 +26,7 @@ from cora.core import pretrigger as _pt
 from cora.core.log import _gha_log
 from cora.core.prompt import assemble_initial_user_prompt
 from cora.result import ReviewResult
+from cora.review._incremental import incremental_prompt, plan_incremental
 from cora.review._state import ReviewRun
 
 
@@ -325,10 +328,13 @@ async def assemble_context(run: ReviewRun) -> ReviewResult | None:
                     f"chars={len(run.linked_issue_context)}"
                 )
 
+    # On an incremental review the model sees the delta in place of the PR
+    # diff; `run.diff_*` keep the whole PR for patch dispatch.
+    plan_incremental(run)
     run.initial_user_prompt = assemble_initial_user_prompt(
         metadata,
-        run.diff_text,
-        run.diff_truncated,
+        run.delta_raw or run.diff_text,
+        run.diff_truncated and not run.delta_raw,
         claude_md,
         claude_md_truncated,
         body_truncated,
@@ -343,7 +349,7 @@ async def assemble_context(run: ReviewRun) -> ReviewResult | None:
         # Teacher-trajectory mode — opt-in, never the live default.
         broaden_tools=cfg.broaden_tools,
         fetch_tool_configured=bool(web_fetch_url),
-    )
+    ) + incremental_prompt(run)
     _gha_log(
         f"initial user prompt: {len(run.initial_user_prompt)} chars "
         f"(~{len(run.initial_user_prompt) // 3} tokens)"

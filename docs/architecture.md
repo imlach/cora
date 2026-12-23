@@ -28,6 +28,22 @@ At a high level, a run does this:
    plus verdict check-run — one comment per review run, with the
    previous run's comment collapsed once the new one is live.
 
+### Incremental re-review
+
+Opt-in, deep mode only (`review/_incremental.py`):
+
+- **Scope.** While assembling context, cora loads the last completed review
+  and asks the GitHub compare API for the changes since then, because a CI
+  checkout is shallow. Any doubt means a full review.
+- **Context.** The next round starts from a compact summary: open findings,
+  earlier conclusions and the delta. It does not replay the old message
+  history, whose diff and tool results describe the old commit.
+- **Gate.** The model reports on each carried finding, but code decides. The
+  gate runs last and can only raise the verdict.
+- **Save.** State is written after the review is posted. A cancelled or failed
+  run leaves the previous state, so the next delta starts at the last
+  completed review.
+
 The entrypoint treats review verdicts and policy skips as completed runs.
 The GitHub comment and check-run carry the review signal; the process exits
 nonzero only for hard failures.
@@ -41,6 +57,7 @@ cora keeps deployment-specific behavior behind replaceable interfaces:
 | `RetrievalProvider` | Supplies extra context, from no-op to local glob/BM25 to TEI/Qdrant retrieval |
 | `GitProvider` | Provides read-only repository lookups for tools such as `grep_repo` (content), `list_files` (paths), and `git_show` |
 | `Reporter` | Owns side effects such as GitHub comments, check-runs, review comments, and patch suggestions |
+| `ReviewStateStore` | Remembers the last completed review for incremental re-review; keeps nothing by default, Redis optional |
 | `SecondOpinion` | Optionally runs an independent model and folds verdict disagreement into the final result |
 
 The defaults are a working deployment out of the box; adopters replace
@@ -52,7 +69,7 @@ the outer integrations without forking the engine.
 src/cora/
 |-- review/        # run_review orchestration phases
 |-- core/          # the review engine internals
-|-- providers/     # retrieval, git-host, and reporter seams
+|-- providers/     # retrieval, git-host, reporter, and review-state seams
 |-- prompts/       # packaged default prompts
 |-- config.py      # ReviewerConfig dataclass and from_env wiring
 |-- result.py      # structured review result

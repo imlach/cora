@@ -13,6 +13,7 @@ import json
 
 from cora.core.leak import detect_blocker, verdict_to_conclusion
 from cora.result import ReviewResult
+from cora.review._incremental import save_state
 from cora.review._state import ReviewRun
 
 
@@ -49,6 +50,9 @@ def finalize(run: ReviewRun) -> ReviewResult:
         pause_automerge=pause_automerge,
         reasoning_stripped_chars=run.reasoning_stripped_chars,
         tiers_run=run.tiers_run,
+        review_scope=run.review_scope,
+        fallback_reason=run.fallback_reason,
+        review_round=run.review_round,
     )
 
     if run.eval_mode:
@@ -89,7 +93,10 @@ def finalize(run: ReviewRun) -> ReviewResult:
         run.reporter.post_review(result)
     except Exception as exc:  # noqa: BLE001
         print(f"::warning::posting review comment failed: {exc}")
+        # The verdict check is posted, so this still counts as completed.
+        save_state(run)
         return result
+    save_state(run)
 
     if pause_automerge and run.reporter.pause_automerge():
         run.loki(

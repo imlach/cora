@@ -28,6 +28,7 @@ from cora.core.leak import (
 from cora.core.log import _gha_log
 from cora.result import ReviewResult
 from cora.review._ci_gate import apply_ci_verdict_gate
+from cora.review._incremental import apply_incremental_gate
 from cora.review._retraction_gate import apply_retraction_verdict_gate
 from cora.review._state import ReviewRun
 
@@ -488,6 +489,10 @@ async def produce_output(run: ReviewRun) -> ReviewResult | None:
     # review the CI gate already downgraded is a no-op here rather than
     # a second step down.
     apply_retraction_verdict_gate(run)
+
+    # Last, because it only raises: neither gate above may lower a verdict
+    # that a carried blocker holds up.
+    apply_incremental_gate(run)
 
     _finalize_observability(
         run,
