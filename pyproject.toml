@@ -56,8 +56,8 @@ cora = "cora.__main__:main"
 [project.optional-dependencies]
 # Telemetry is opt-in — the engine imports opentelemetry lazily.
 otel = [
-    "opentelemetry-sdk==1.42.1",
-    "opentelemetry-exporter-otlp-proto-grpc==1.42.1",
+    "opentelemetry-sdk==1.46.2",
+    "opentelemetry-exporter-otlp-proto-grpc==1.46.2",
 ]
 # Review-state store for incremental re-review, imported lazily.
 redis = ["redis>=5"]
@@ -68,7 +68,7 @@ dev = [
     # different set of rules on every machine and every CI run — 251
     # findings had accumulated against a lint nobody could reproduce.
     # Bump deliberately, with the diff that comes with it.
-    "ruff==0.16.2",
+    "ruff==0.17.8",
     "build",
 ]
 
