@@ -21,9 +21,9 @@ versions (e.g. `0.0.0.dev60+g257737d`).
   since that commit instead of the whole PR. A carried blocker keeps the
   verdict at `needs changes` until the review quotes the new code that
   resolves it. A review that cannot be read with certainty is forgotten, so
-  the next one is full. Needs a store (`CORA_REVIEW_STATE_URL`, `redis` extra); any
-  store problem, rebase, base merge, large delta or config change falls back
-  to a full review. `CORA_FORCE_FULL_REVIEW` forces one. `ReviewResult` gains
+  the next one is full. Needs a store (`CORA_REVIEW_STATE_URL`, `redis` extra); a
+  failed state load, rebase, base merge, large delta or config change falls
+  back to a full review. `CORA_FORCE_FULL_REVIEW` forces one. `ReviewResult` gains
   `review_scope`, `fallback_reason` and `review_round`. The container image
   includes the `redis` extra.
 - Opt-in `CORA_NO_PROGRESS_TOOL_LIMIT` stops a sequence of identical successful
