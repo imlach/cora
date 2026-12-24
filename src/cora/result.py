@@ -37,3 +37,9 @@ class ReviewResult:
     # order (e.g. ["sonnet", "opus"]). Single-tier
     # reviews carry one entry.
     tiers_run: list[str] = field(default_factory=list)
+    # Incremental re-review: "full" | "incremental", why a full review ran
+    # although the feature is on, and the consecutive incremental round
+    # (0 = full).
+    review_scope: str = "full"
+    fallback_reason: str | None = None
+    review_round: int = 0

@@ -19,6 +19,9 @@ below is the whole control flow:
     _preflight  provider resolution, identity/secret/prompt/metadata skips
     _gate       TriggerPolicy gate + GHA rate-cap probe
     _context    concurrent prefetches, retrieval pre-pack, prompt assembly
+    _incremental  opt-in re-review of the delta since the last completed
+                review: scope decision (called from `_context`), carried-
+                finding gate and state save (`_output`)
     _tiers      quick call / deep loop, escalation ladder, second opinion
     _output     leak pipeline, observability trail, CI-verdict gate
                 (`_ci_gate`, issue #23 — pre-check-post), verdict parse
@@ -87,6 +90,7 @@ from cora.config import ReviewerConfig
 from cora.providers.git import GitProvider
 from cora.providers.reporter import Reporter
 from cora.providers.retrieval import RetrievalProvider
+from cora.providers.review_state import ReviewStateStore
 from cora.result import ReviewResult
 from cora.review._context import assemble_context
 from cora.review._finalize import finalize
@@ -135,6 +139,7 @@ def run_review(
     retrieval: RetrievalProvider | None = None,
     git: GitProvider | None = None,
     second_opinion: SecondOpinionProvider | None = None,
+    review_state: ReviewStateStore | None = None,
 ) -> ReviewResult:
     """Run one PR review and return its `ReviewResult`.
 
@@ -142,7 +147,9 @@ def run_review(
     `Reporter.from_config` (GitHubReporter when repo+PR are set, else
     NullReporter; eval mode always forces NullReporter),
     `RetrievalProvider.from_config` (TEI+Qdrant when fully configured,
-    else retrieval-free) and `GitProvider.from_config` (local checkout).
+    else retrieval-free), `GitProvider.from_config` (local checkout) and
+    `ReviewStateStore.from_config` (Redis when incremental re-review is
+    configured, else none).
 
     Soft-fail discipline: infra failures and skip
     paths return a result (conclusion `cancelled`/`failure`) rather than
@@ -154,6 +161,7 @@ def run_review(
             retrieval=retrieval,
             git=git,
             second_opinion=second_opinion,
+            review_state=review_state,
         )
     )
 
@@ -165,6 +173,7 @@ async def _arun_review(
     retrieval: RetrievalProvider | None,
     git: GitProvider | None,
     second_opinion: SecondOpinionProvider | None,
+    review_state: ReviewStateStore | None,
 ) -> ReviewResult:
     # OTel init — exports spans when the env var is set, no-op otherwise.
     # Flushed before return; BatchSpanProcessor would otherwise drop
@@ -179,6 +188,7 @@ async def _arun_review(
             retrieval=retrieval,
             git=git,
             second_opinion=second_opinion,
+            review_state=review_state,
         )
     finally:
         if _otel_provider is not None:
@@ -195,6 +205,7 @@ async def _arun_review_inner(
     retrieval: RetrievalProvider | None,
     git: GitProvider | None,
     second_opinion: SecondOpinionProvider | None,
+    review_state: ReviewStateStore | None,
 ) -> ReviewResult:
     """The pipeline, wrapped so every exit closes the log stream and
     leaves no live-progress surface reading "still running".
@@ -214,6 +225,7 @@ async def _arun_review_inner(
         retrieval=retrieval,
         git=git,
         second_opinion=second_opinion,
+        review_state=review_state,
     )
     try:
         result = await _pipeline(run)

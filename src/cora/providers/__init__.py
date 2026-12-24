@@ -2,7 +2,8 @@
 
 Each provider is an ABC with a sensible default implementation, so cora
 runs standalone (no extra infrastructure) and adopters swap in their
-own: retrieval, git/SCM introspection, and the reporting sink.
+own: retrieval, git/SCM introspection, the reporting sink, and the
+review-state store.
 """
 
 from cora.providers.git import GitProvider, LocalGitProvider
@@ -13,6 +14,11 @@ from cora.providers.retrieval import (
     RetrievalProvider,
     TeiQdrantRetrievalProvider,
 )
+from cora.providers.review_state import (
+    NullReviewStateStore,
+    RedisReviewStateStore,
+    ReviewStateStore,
+)
 
 __all__ = [
     "GitHubReporter",
@@ -21,7 +27,10 @@ __all__ = [
     "LocalGitProvider",
     "NullReporter",
     "NullRetrievalProvider",
+    "NullReviewStateStore",
+    "RedisReviewStateStore",
     "Reporter",
     "RetrievalProvider",
+    "ReviewStateStore",
     "TeiQdrantRetrievalProvider",
 ]

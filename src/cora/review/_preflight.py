@@ -23,6 +23,7 @@ from cora.core.prompt import load_system_prompt
 from cora.providers.git import GitProvider
 from cora.providers.reporter import NullReporter, Reporter
 from cora.providers.retrieval import RetrievalProvider
+from cora.providers.review_state import ReviewStateStore
 from cora.result import ReviewResult
 from cora.review._signals import _TIMEOUT_GUARD, _arm_timeout_guard
 from cora.review._state import ReviewRun
@@ -36,6 +37,7 @@ def build_run(
     retrieval: RetrievalProvider | None,
     git: GitProvider | None,
     second_opinion: SecondOpinionProvider | None,
+    review_state: ReviewStateStore | None = None,
 ) -> ReviewRun:
     """Resolve providers and derive the run's identity/mode fields."""
     # In-log mirror of the run URL (the PR-comment footer carries it too).
@@ -66,6 +68,8 @@ def build_run(
         git = GitProvider.from_config(cfg)
     if second_opinion is None:
         second_opinion = SecondOpinionProvider.from_config(cfg)
+    if review_state is None:
+        review_state = ReviewStateStore.from_config(cfg)
 
     # Mode is derived from the iteration budget. 0 → quick (no MCP, no
     # tool loop, single LLM call); >0 → deep (full agent loop).
@@ -78,6 +82,7 @@ def build_run(
         retrieval=retrieval,
         git=git,
         second_opinion=second_opinion,
+        review_state=review_state,
         eval_mode=eval_mode,
         started_at=started_at,
         pr_number=(cfg.pr_number or "").strip(),

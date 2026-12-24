@@ -50,6 +50,76 @@ for the Anthropic/Bedrock topology.
 | `AGENT_REVIEW_SPIRAL_DEGRADE_THINKING` | `true` allows ONE bounded write-up turn with reasoning disabled after a payload has spiralled twice. Off by default — it costs review quality, so it is an explicit operator choice |
 | `AGENT_REVIEW_SESSION_HEADER` | Opaque per-review value sent as `x-review-session` on every model call. The client half of gateway session affinity: a gateway that hashes on it keeps one review's turns on one replica, so the prefix cache the early turns warmed still serves the later ones. Unset sends no header |
 
+## Incremental Re-review
+
+By default each run reviews the whole PR from scratch. With incremental
+re-review on, a deep review that follows a completed one checks only whether
+the open findings are resolved and what changed since the last reviewed
+commit. The verdict still covers the whole PR. Quick mode is unaffected.
+
+| Variable | Purpose |
+| --- | --- |
+| `CORA_INCREMENTAL_REVIEW` | Set to `true` to enable. Default `false` |
+| `CORA_REVIEW_STATE_URL` | `redis://` or `rediss://` URL without credentials, for example `redis://localhost:6379`. Unset means no store, so every review is full |
+| `CORA_REVIEW_STATE_USERNAME` | Optional store username |
+| `CORA_REVIEW_STATE_PASSWORD` | Optional store password |
+| `CORA_REVIEW_STATE_TTL_S` | How long a review is remembered (default 259200, three days) |
+| `CORA_INCREMENTAL_MAX_ROUNDS` | Consecutive incremental rounds before a full review is forced (default 3) |
+| `CORA_FORCE_FULL_REVIEW` | Set to `true` to review the whole PR on this run |
+
+The store needs the `redis` extra, which the container image includes:
+`pip install "cora[redis] @ git+https://github.com/imlach/cora.git@main"`.
+If the package is missing, or the store is down or slow, the review runs in
+full and logs a warning. Keys start with `cora:review-state:` and only `GET`
+and `SET` are used, so the store user can be limited to that. Anyone who can
+write those keys can change which findings carry over, so do limit it. Other stores
+implement `ReviewStateStore` and are passed to `run_review(review_state=...)`.
+
+A review is full, with the reason in the log and in
+`ReviewResult.fallback_reason`, in these cases:
+
+| Reason | Cause |
+| --- | --- |
+| `no-store`, `no-state`, `store-error` | Nothing usable was loaded, or the last review was forgotten (see below) |
+| `state-invalid`, `schema-changed` | The stored state failed validation |
+| `model-changed`, `config-changed` | Another model, system prompt or tier setup |
+| `shallower-mode` | The last review had a smaller tool budget |
+| `not-ancestor` | Rebase or force-push |
+| `base-moved` | The base branch was merged into the PR, so the delta holds foreign changes |
+| `delta-too-large` | The delta is over half the PR diff (and over 8,000 characters), or over the diff cap |
+| `round-limit`, `forced` | `CORA_INCREMENTAL_MAX_ROUNDS` reached, or `CORA_FORCE_FULL_REVIEW` set |
+| `no-changes` | Same commit, or an empty one: a re-run asks for a fresh look |
+| `no-head-sha`, `compare-failed` | The commits could not be compared |
+
+Open blockers and concerns carry over; notes do not. A blocker counts as
+resolved only when the review says so without qualification and quotes one
+whole added line from a file in the delta. If the finding names files in the
+delta, the line must come from one of them. For a fix that only deletes code
+in such a file, a line next to the deletion will do, and a deleted file needs
+no quote. Otherwise the blocker stays open and the verdict stays
+`needs changes`. New non-blocking findings on unchanged code are left out of
+the comment.
+
+cora forgets a review it cannot read with certainty, and the next one is full
+(`no-state`). That covers findings outside the documented bullet format
+(nested bullets and trailing text included), blockers that withdraw
+themselves, a blocker that only an agreeing second opinion lists, truncated
+output, state over the size cap, and a failed lookup of the merge base. A custom prompt
+must keep the packaged output format to benefit from incremental reviews.
+
+Limits:
+
+- **Run one review per PR at a time**, for example with a workflow
+  `concurrency` group per PR. The last run to finish wins, so an older run
+  that finishes late replaces newer state.
+- The quote shows that the code is new and where it is. It does not show that
+  it fixes the finding; that is the model's judgement.
+- If the store is down when a review is saved, older state stays. The next
+  review then builds on it and does not know the unsaved findings.
+- A wrong blocker that no code change can resolve, or one fixed in another
+  file than the one it names, needs a forced full review or the round limit.
+- A finding the model raises again in other words is listed twice.
+
 ## Trigger Policy
 
 Trigger policy is enabled by default. Public repositories should leave it

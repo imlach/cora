@@ -1253,6 +1253,7 @@ async def deep_review_call(
                 f"deep mode re-draw did not recover (PR #{pr_number}) — "
                 f"posting the truncated turn ({len(salvage)} chars)"
             )
+            budget.output_incomplete = True
             return salvage, None, tools_available, messages
         return (
             "",

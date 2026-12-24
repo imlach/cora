@@ -59,6 +59,8 @@ otel = [
     "opentelemetry-sdk==1.46.2",
     "opentelemetry-exporter-otlp-proto-grpc==1.46.2",
 ]
+# Review-state store for incremental re-review, imported lazily.
+redis = ["redis>=5"]
 dev = [
     "pytest",
     # Pinned, not floating. ruff's DEFAULT rule set widens between

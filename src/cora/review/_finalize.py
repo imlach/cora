@@ -49,6 +49,9 @@ def finalize(run: ReviewRun) -> ReviewResult:
         pause_automerge=pause_automerge,
         reasoning_stripped_chars=run.reasoning_stripped_chars,
         tiers_run=run.tiers_run,
+        review_scope=run.review_scope,
+        fallback_reason=run.fallback_reason,
+        review_round=run.review_round,
     )
 
     if run.eval_mode:

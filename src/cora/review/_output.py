@@ -28,6 +28,7 @@ from cora.core.leak import (
 from cora.core.log import _gha_log
 from cora.result import ReviewResult
 from cora.review._ci_gate import apply_ci_verdict_gate
+from cora.review._incremental import settle_and_save
 from cora.review._retraction_gate import apply_retraction_verdict_gate
 from cora.review._state import ReviewRun
 
@@ -310,6 +311,8 @@ async def produce_output(run: ReviewRun) -> ReviewResult | None:
                 preamble_chars = retry_preamble
                 is_leak = False
                 leak_retry_state = "succeeded"
+                # The retry saw only the head of a long body.
+                budget.output_incomplete = True
             else:
                 _gha_log(
                     f"agent_review leak-retry also leaked pr_number={pr_number}"
@@ -488,6 +491,10 @@ async def produce_output(run: ReviewRun) -> ReviewResult | None:
     # review the CI gate already downgraded is a no-op here rather than
     # a second step down.
     apply_retraction_verdict_gate(run)
+
+    # Last, because it only raises: neither gate above may lower a verdict
+    # that a carried blocker holds up. Saves before the publish below.
+    settle_and_save(run)
 
     _finalize_observability(
         run,

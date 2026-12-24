@@ -324,6 +324,20 @@ class ReviewerConfig:
     eval_output_dir: str | None = None
     loop_guard_bot_login: str | None = None
 
+    # ── Incremental re-review (opt-in; deep mode) ────────────────────
+    # See `cora.review._incremental`. No URL means no store, so every
+    # review is full. Credentials stay out of the URL and out of repr().
+    incremental_review: bool = _c.INCREMENTAL_REVIEW
+    force_full_review: bool = _c.FORCE_FULL_REVIEW
+    review_state_url: str | None = field(default=None, repr=False)
+    review_state_username: str | None = None
+    review_state_password: str | None = field(default=None, repr=False)
+    review_state_ttl_s: int = _c.REVIEW_STATE_TTL_S
+    review_state_max_bytes: int = _c.REVIEW_STATE_MAX_BYTES
+    incremental_max_rounds: int = _c.INCREMENTAL_MAX_ROUNDS
+    incremental_max_delta_ratio: float = _c.INCREMENTAL_MAX_DELTA_RATIO
+    incremental_delta_floor_chars: int = _c.INCREMENTAL_DELTA_FLOOR_CHARS
+
     # ── Trigger security ─────────────────────────────────────────────
     # Who may fire a review and at what capability. Enforcement is on by
     # default for the public release posture; private deployments that
@@ -568,6 +582,17 @@ class ReviewerConfig:
             issue_context_prefetch=getflag_on("AGENT_REVIEW_ISSUE_PREFETCH"),
             # Review-thread evidence — same default-true killswitch shape.
             thread_evidence=getflag_on("AGENT_REVIEW_THREAD_EVIDENCE"),
+            incremental_review=getbool(
+                "CORA_INCREMENTAL_REVIEW", _c.INCREMENTAL_REVIEW
+            ),
+            force_full_review=getbool("CORA_FORCE_FULL_REVIEW", _c.FORCE_FULL_REVIEW),
+            review_state_url=get("CORA_REVIEW_STATE_URL"),
+            review_state_username=get("CORA_REVIEW_STATE_USERNAME"),
+            review_state_password=get("CORA_REVIEW_STATE_PASSWORD"),
+            review_state_ttl_s=getint("CORA_REVIEW_STATE_TTL_S", _c.REVIEW_STATE_TTL_S),
+            incremental_max_rounds=getint(
+                "CORA_INCREMENTAL_MAX_ROUNDS", _c.INCREMENTAL_MAX_ROUNDS
+            ),
         )
 
         # Wall-time ops overrides: an explicit

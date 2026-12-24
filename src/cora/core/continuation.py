@@ -938,6 +938,7 @@ async def continue_on_t1(
                 f"T1 re-draw did not recover (PR #{pr_number}) — posting "
                 f"the truncated turn ({len(salvage)} chars)"
             )
+            budget.output_incomplete = True
             return salvage, None, tools_available
         return "", "agent-loop-errored: spiral-redraw-exhausted", tools_available
 

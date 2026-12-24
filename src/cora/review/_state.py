@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from cora.core.budget import Budget
+from cora.core.incremental import ReviewState
+from cora.providers.review_state import NullReviewStateStore, ReviewStateStore
 from cora.result import ReviewResult
 from cora.second_opinion import SecondOpinionResult
 
@@ -102,6 +104,15 @@ class ReviewRun:
     linked_issue_numbers: list[int] = field(default_factory=list)
     initial_user_prompt: str = ""
 
+    # ── incremental re-review (`_incremental`) ──────────────────────
+    review_state: ReviewStateStore = field(default_factory=NullReviewStateStore)
+    # The completed review this run builds on. None = full review.
+    incremental_base: ReviewState | None = None
+    fallback_reason: str | None = None
+    review_round: int = 0
+    merge_base_sha: str = ""
+    delta_raw: str = ""
+
     # ── tier dispatch ───────────────────────────────────────────────
     budget: Budget | None = None
     start: float = 0.0
@@ -145,6 +156,10 @@ class ReviewRun:
     def loki(self, line: str, labels: dict | None = None) -> None:
         loki_push(line, labels)
 
+    @property
+    def review_scope(self) -> str:
+        return "incremental" if self.incremental_base is not None else "full"
+
     def iter_log(self, line: str) -> None:
         """Per-event log fan-out: GHA workflow UI + (hook-only here)
         Loki. `kind` reads the *current* mode, as the closure did."""
@@ -175,6 +190,9 @@ class ReviewRun:
             wall_time_s=wall_time_s,
             terminated_reason=terminated_reason,
             tiers_run=tiers_run or [],
+            review_scope=self.review_scope,
+            fallback_reason=self.fallback_reason,
+            review_round=self.review_round,
         )
 
     def eval_dump(self, filename: str, content: str) -> None:
