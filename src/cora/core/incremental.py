@@ -24,6 +24,7 @@ import secrets
 import zlib
 from dataclasses import asdict, dataclass, field, replace
 
+from cora.core.config import VERDICT_WORDS
 from cora.core.issue_context import neutralize_boundary_tags
 from cora.core.leak import _is_retracted
 
@@ -94,9 +95,11 @@ def decode_state(blob: bytes, *, max_bytes: int) -> ReviewState:
         strings = [
             v for k, v in data.items() if k not in ("findings", "round", "max_iterations")
         ] + [f.text for f in state.findings]
+        "".join(strings).encode()  # a lone surrogate would break the model request
         valid = (
             all(type(v) is int and v >= 0 for v in ints)
             and all(isinstance(v, str) for v in strings)
+            and state.verdict in VERDICT_WORDS
             and _SHA_RE.fullmatch(state.head_sha)
             and _SHA_RE.fullmatch(state.base_sha)
             and len(state.findings) <= _MAX_FINDINGS
@@ -118,6 +121,7 @@ _FINDING_RE = re.compile(
     r"[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?"
     r"(?:🚨\s*\**(Blocker)|⚠\ufe0f?\s*\**(Concern)|ℹ\ufe0f?\s*\**(Note))\b[ \t:*]*"
 )
+_FENCE_RE = re.compile(r"^```.*?^```[ \t]*$", re.DOTALL | re.MULTILINE)
 _CI_NOTE = "(harness note: CI for this SHA passed"
 
 
@@ -149,7 +153,10 @@ def parse_findings(text: str, *, clean: bool) -> tuple[Finding, ...] | None:
     them: anything else could be a blocker in a shape we do not know."""
     found: list[Finding] = []
     in_findings = False
-    text = re.sub(r"^```.*?^```[ \t]*$", "", text, flags=re.DOTALL | re.MULTILINE)
+    # Unbalanced fences pair up wrongly and can swallow a real finding.
+    if any(re.search(r"🚨|\bblocker\b", f, re.IGNORECASE) for f in _FENCE_RE.findall(text)):
+        return None
+    text = _FENCE_RE.sub("", text)
     for severity, block in _blocks(text):
         if not severity:
             listed = block if in_findings else block.partition("**Findings:**")[2]

@@ -286,6 +286,8 @@ def settle_and_save(run: ReviewRun) -> None:
         and findings is not None
         and not (blocked and all(f.severity != "blocker" for f in findings))
         and not run.budget.output_incomplete
+        # Its blockers may be others than the ones in the posted review.
+        and not run.second_opinion_result.has_blocker
         and run.head_sha
         and run.merge_base_sha
     )

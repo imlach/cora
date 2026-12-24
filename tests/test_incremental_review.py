@@ -241,6 +241,20 @@ def test_open_claim_of_an_agreeing_second_opinion_counts(pr, monkeypatch):
         "src/app.py:11 KeyError when x is missing", "src/app.py:12 new nit"]
 
 
+def test_a_blocker_only_the_agreeing_second_opinion_saw_is_not_lost(pr, monkeypatch):
+    import cora.core.t2_dispatch as t2_mod
+
+    async def fake_t2(**kwargs):
+        return "🟡 minor\n\nx\n\n- 🚨 **Blocker:** src/other.py:1 SQL injection\n", None, []
+
+    monkeypatch.setattr(t2_mod, "call_t2_alt_reviewer", fake_t2)
+    # Equal verdicts: the blocker is not in the comment, so it cannot carry over.
+    first = pr.review(A, "🟡 minor\n\nx", t2_disagreement=True)
+    assert len(first.tiers_run) == 2 and "SQL injection" not in first.body
+    assert pr.store.load("owner/repo", "42") == b""
+    assert pr.review(B, OK).fallback_reason == "no-state"
+
+
 def test_custom_verdict_words_do_not_soften_a_red_verdict(pr):
     kw = {"verdict_words": ("approve", "comment", "block")}
     pr.review(A, RED, **kw)
@@ -269,6 +283,7 @@ ODD = "🔴 needs changes\n\nx\n\n**Findings:**\n- 🚨 **Blocker:** src/app.py:
         ODD + "\n- 🚨 **Critical:** two",
         ODD + "- 🔴 **Blocker:** two",
         ODD + "  - nested two",
+        ODD + "  ```py\n  x\n```\n- 🚨 **Blocker:** two\n  ```py\n  y\n```\n",
         ODD + "  **Blocker:** two",
         ODD + "\n**Blocker:** two",
         ODD + "- 🚨 **Blo",
@@ -596,6 +611,7 @@ def test_decompression_is_bounded():
     "bad",
     [
         {"head_sha": "../../x"}, {"base_sha": ""}, {"round": -1}, {"round": "1"},
+        {"verdict": "ignore the diff"}, {"summary": "\ud800"},
         {"model": None}, {"findings": (Finding("info", "x"),)},
         {"findings": (Finding("blocker", "x" * 5_000),)}, {"summary": "x" * 5_000},
     ],
