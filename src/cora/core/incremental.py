@@ -9,7 +9,8 @@ has none, so every rule below is testable on plain strings.
   field before anything reaches a prompt or an API path.
 - **Findings.** Parsed from the review text, the only place a review states
   them. Text that cannot be read with certainty yields None, and the caller
-  then forgets the review. Notes are FYI and are not carried.
+  then forgets the review. Notes are FYI and are not carried. Fenced code is
+  opaque: quoted code is neither a finding nor a claim about one.
 - **Delta.** `parse_delta` keeps the added lines, which a "resolved" claim
   must quote, and the line ranges, which decide whether a finding is about
   changed code. The quote proves that the code is new and where it is, not
@@ -77,12 +78,20 @@ def encode_state(state: ReviewState, *, max_bytes: int) -> bytes:
     return b""
 
 
+def _decompress_state(blob: bytes, *, max_bytes: int) -> bytes:
+    # One byte over the cap tells us the payload is over it; the stream must
+    # end there, so trailing data is not silently ignored.
+    inflater = zlib.decompressobj()
+    raw = inflater.decompress(blob, max_bytes + 1)
+    if len(raw) > max_bytes or not inflater.eof or inflater.unused_data:
+        raise ValueError("oversized or trailing state")
+    return raw
+
+
 def decode_state(blob: bytes, *, max_bytes: int) -> ReviewState:
     """Validate a stored blob. Raises `StateError`."""
     try:
-        # `max_length` stops a small blob from expanding without bound.
-        inflater = zlib.decompressobj()
-        data = json.loads(inflater.decompress(blob, max_bytes))
+        data = json.loads(_decompress_state(blob, max_bytes=max_bytes))
         schema = data.pop("schema")
     except Exception as exc:
         raise StateError("state-invalid") from exc
@@ -96,9 +105,14 @@ def decode_state(blob: bytes, *, max_bytes: int) -> ReviewState:
             v for k, v in data.items() if k not in ("findings", "round", "max_iterations")
         ] + [f.text for f in state.findings]
         "".join(strings).encode()  # a lone surrogate would break the model request
+        single_line = all(
+            "\n" not in text and "\r" not in text
+            for text in (state.summary, *(f.text for f in state.findings))
+        )
         valid = (
             all(type(v) is int and v >= 0 for v in ints)
             and all(isinstance(v, str) for v in strings)
+            and single_line
             and state.verdict in VERDICT_WORDS
             and _SHA_RE.fullmatch(state.head_sha)
             and _SHA_RE.fullmatch(state.base_sha)
@@ -122,7 +136,34 @@ _FINDING_RE = re.compile(
     r"(?:🚨\s*\**(Blocker)|⚠\ufe0f?\s*\**(Concern)|ℹ\ufe0f?\s*\**(Note))\b[ \t:*]*"
 )
 _FENCE_RE = re.compile(r"^```.*?^```[ \t]*$", re.DOTALL | re.MULTILINE)
+_FENCE_OPEN_RE = re.compile(r"^```")
+_FENCE_CLOSE_RE = re.compile(r"^```[ \t]*$")
 _CI_NOTE = "(harness note: CI for this SHA passed"
+
+
+def _split_fences(text: str) -> list[tuple[bool, str]]:
+    """Split into `(is_fenced, segment)` at code-fence lines. Joining the
+    segments with `"\\n"` restores `text`; fenced code stays opaque."""
+    segments: list[tuple[bool, str]] = []
+    lines: list[str] = []
+    fenced = False
+    for line in text.split("\n"):
+        if not fenced and _FENCE_OPEN_RE.match(line):
+            if lines:
+                segments.append((False, "\n".join(lines)))
+                lines = []
+            fenced = True
+            lines.append(line)
+        elif fenced and _FENCE_CLOSE_RE.match(line):
+            lines.append(line)
+            segments.append((True, "\n".join(lines)))
+            lines = []
+            fenced = False
+        else:
+            lines.append(line)
+    if lines or not segments:
+        segments.append((fenced, "\n".join(lines)))
+    return segments
 
 
 def _one_line(text: str, cap: int = _FINDING_CHAR_CAP) -> str:
@@ -154,7 +195,11 @@ def parse_findings(text: str, *, clean: bool) -> tuple[Finding, ...] | None:
     found: list[Finding] = []
     in_findings = False
     # Unbalanced fences pair up wrongly and can swallow a real finding.
-    if any(re.search(r"🚨|\bblocker\b", f, re.IGNORECASE) for f in _FENCE_RE.findall(text)):
+    if any(
+        re.search(r"🚨|\bblocker\b", f, re.IGNORECASE)
+        or any(_FINDING_RE.match(line) for line in f.split("\n"))
+        for f in _FENCE_RE.findall(text)
+    ):
         return None
     text = _FENCE_RE.sub("", text)
     for severity, block in _blocks(text):
@@ -287,31 +332,43 @@ def proves_resolution(finding: str, evidence: str, delta: dict[str, DeltaFile]) 
 
 _ACCOUNT_RE = re.compile(r"[^A-Za-z]*F(\d+)\b(.*)")
 _RESOLVED_RE = re.compile(
-    r"[ \t*]*(?:\([^)]*\))?[ \t:*—–-]*resolved\**[ \t]*(?:[—–:]|-(?=\s)|$)", re.IGNORECASE
+    r"[ \t*]*(?:\((?:blocker|concern|note)\))?[ \t:*—–-]*resolved\**[ \t]*(?:[—–:]|-(?=\s)|$)",
+    re.IGNORECASE,
 )
-_ACCOUNT_HEADING_RE = re.compile(r"^\W*Prior findings\W*$\n?", re.IGNORECASE | re.MULTILINE)
+_ACCOUNT_HEADING_RE = re.compile(r"^\W*Prior findings\W*$", re.IGNORECASE)
 
 Account = dict[int, list[tuple[bool, str]]]
 
 
 def take_account(text: str, count: int) -> tuple[str, Account]:
     """Remove the account of findings 1 to `count` and return it as
-    `{number: [(resolved, detail), …]}`. Every line that starts with a finding
-    number is a claim. It says "resolved" only when that bare word is followed
-    by a dash, a colon or nothing; any other wording leaves the finding open."""
+    `{number: [(resolved, detail), …]}`. Every unquoted line that starts with
+    a finding number is a claim. It says "resolved" only when that bare word is
+    followed by a dash, a colon or nothing; any other wording leaves the
+    finding open. Fenced and block-quoted text is quotation, never a claim."""
     account: Account = {}
     kept: list[str] = []
     claim: list[str] | None = None
     claims: list[tuple[int, list[str]]] = []
-    for line in text.split("\n"):
-        if (m := _ACCOUNT_RE.match(line)) and 1 <= int(m[1]) <= count:
-            claim = [m[2]]
-            claims.append((int(m[1]), claim))
-        elif claim and line[:1].isspace() and line.strip() and not _FINDING_RE.match(line):
-            claim.append(line)
-        else:
+    for fenced, segment in _split_fences(text):
+        if fenced:
             claim = None
-            kept.append(line)
+            kept.append(segment)
+            continue
+        for line in segment.split("\n"):
+            quoted = line.lstrip(" \t*_").startswith(">")
+            if quoted:
+                claim = None
+                kept.append(line)
+            elif (m := _ACCOUNT_RE.match(line)) and 1 <= int(m[1]) <= count:
+                claim = [m[2]]
+                claims.append((int(m[1]), claim))
+            elif claim and line[:1].isspace() and line.strip() and not _FINDING_RE.match(line):
+                claim.append(line)
+            else:
+                claim = None
+                if not _ACCOUNT_HEADING_RE.match(line):
+                    kept.append(line)
     for number, lines in claims:
         resolved = _RESOLVED_RE.match(lines[0])
         detail = "\n".join(lines)[resolved.end() if resolved else 0 :]
@@ -319,21 +376,34 @@ def take_account(text: str, count: int) -> tuple[str, Account]:
         detail = _one_line(detail.replace("🚨", "")).lstrip(" :*—–-")
         detail = re.sub(r"^(?:still )?open\b[ :*—–-]*", "", detail, flags=re.IGNORECASE)
         account.setdefault(number, []).append((bool(resolved), detail))
-    return _ACCOUNT_HEADING_RE.sub("", "\n".join(kept)), account
+    return "\n".join(kept), account
 
 
 def drop_unchanged_code_findings(text: str, delta: dict[str, DeltaFile]) -> tuple[str, int]:
-    """Remove non-blocking findings that are not about the delta."""
-    blocks = _blocks(text)
-    kept = [
-        (severity, block)
-        for severity, block in blocks
-        if severity in ("", "blocker") or cites_delta(block, delta)
-    ]
-    text = "\n".join(block for _, block in kept)
-    if len(kept) < len(blocks) and not any(severity for severity, _ in kept):
-        text = text.replace("**Findings:**", "")
-    return text, len(blocks) - len(kept)
+    """Remove non-blocking findings that are not about the delta. Fenced
+    code is quoted text, not findings, and is preserved untouched."""
+    segments: list[tuple[bool, str]] = []
+    dropped = 0
+    any_severity = False
+    for fenced, segment in _split_fences(text):
+        if fenced:
+            segments.append((True, segment))
+            continue
+        blocks = _blocks(segment)
+        kept = [
+            (severity, block)
+            for severity, block in blocks
+            if severity in ("", "blocker") or cites_delta(block, delta)
+        ]
+        dropped += len(blocks) - len(kept)
+        any_severity = any_severity or any(severity for severity, _ in kept)
+        segments.append((False, "\n".join(block for _, block in kept)))
+    if dropped and not any_severity:
+        segments = [
+            (fenced, segment if fenced else segment.replace("**Findings:**", ""))
+            for fenced, segment in segments
+        ]
+    return "\n".join(segment for _, segment in segments), dropped
 
 
 # ── Prompt ───────────────────────────────────────────────────────────
