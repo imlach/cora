@@ -67,11 +67,12 @@ commit. The verdict still covers the whole PR. Quick mode is unaffected.
 | `CORA_INCREMENTAL_MAX_ROUNDS` | Consecutive incremental rounds before a full review is forced (default 3) |
 | `CORA_FORCE_FULL_REVIEW` | Set to `true` to review the whole PR on this run |
 
-The store needs the `redis` extra (`pip install 'cora[redis]'`). If the
-package is missing, or the store is down or slow, the review runs in full and
-logs a warning. Keys start with `cora:review-state:` and only `GET` and `SET`
-are used, so the store user can be limited to that. Anyone who can write
-those keys can change which findings carry over, so do limit it. Other stores
+The store needs the `redis` extra, which the container image includes:
+`pip install "cora[redis] @ git+https://github.com/imlach/cora.git@main"`.
+If the package is missing, or the store is down or slow, the review runs in
+full and logs a warning. Keys start with `cora:review-state:` and only `GET`
+and `SET` are used, so the store user can be limited to that. Anyone who can
+write those keys can change which findings carry over, so do limit it. Other stores
 implement `ReviewStateStore` and are passed to `run_review(review_state=...)`.
 
 A review is full, with the reason in the log and in
@@ -102,9 +103,9 @@ the comment.
 cora forgets a review it cannot read with certainty, and the next one is full
 (`no-state`). That covers findings outside the documented bullet format
 (nested bullets and trailing text included), blockers that withdraw
-themselves, truncated output, state over the size cap, and a failed lookup of
-the merge base. A custom prompt must keep the packaged output format to
-benefit from incremental reviews.
+themselves, a blocker that only an agreeing second opinion lists, truncated
+output, state over the size cap, and a failed lookup of the merge base. A custom prompt
+must keep the packaged output format to benefit from incremental reviews.
 
 Limits:
 
