@@ -388,9 +388,9 @@ def changed_patch_paths(old: str, new: str) -> list[str]:
             _binary(lines)
             or _modes(was[1]) != _modes(now[1])
             or any(
-                line.startswith("index ") and line.endswith(("120000", "160000"))
-                or line.startswith(("new file mode ", "deleted file mode "))
-                and not line.endswith("100644")
+                (line.startswith("index ") and line.endswith(("120000", "160000")))
+                or (line.startswith(("new file mode ", "deleted file mode "))
+                and not line.endswith("100644"))
                 for line in lines
             )
         ):
