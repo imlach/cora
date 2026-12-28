@@ -260,7 +260,7 @@ def _make_pydantic_ai_local_tools(
         defaults to the PR head.
 
         Args:
-            ref: Git ref (default HEAD = the PR state).
+            ref: Plain Git revision name or commit SHA (default HEAD = the PR state).
             path: Repo-relative file path. Omit for commit metadata.
         """
         stub = _dedup(("git_show", ref, path))

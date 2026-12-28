@@ -573,14 +573,25 @@ def local_git_show(args: dict, *, root: Path | None = None) -> str:
     ignored — the local checkout is always the one repo under review.
     `root` defaults to the module-global `REPO_ROOT`."""
     root = root if root is not None else REPO_ROOT
-    ref = (args.get("ref") or "HEAD").strip() or "HEAD"
+    ref = args.get("ref", "HEAD")
+    invalid_ref = "ERROR: git_show: ref must be HEAD, a branch or tag name, or a commit SHA"
+    # Reject option-shaped and unencodable arguments before invoking Git's ref validator.
+    if not isinstance(ref, str) or ref.startswith("-") or re.search(r"[\x00\ud800-\udfff]", ref):
+        return invalid_ref
+    validated = subprocess.run(
+        ["git", "check-ref-format", "--allow-onelevel", ref],
+        capture_output=True, check=False,
+    )
+    if validated.returncode != 0:
+        return invalid_ref
+
     path = args.get("path")
     if path is not None:
         path = path.strip()
 
     if path:
         proc = subprocess.run(
-            ["git", "-C", str(root), "show", f"{ref}:{path}"],
+            ["git", "-C", str(root), "show", "--end-of-options", f"{ref}:{path}", "--"],
             capture_output=True, text=True, check=False,
         )
         if proc.returncode != 0:
@@ -600,7 +611,7 @@ def local_git_show(args: dict, *, root: Path | None = None) -> str:
     proc = subprocess.run(
         [
             "git", "-C", str(root), "show", "--no-patch",
-            "--format=%H%n%s%n%an <%ae>%n%aI%n%P%n%n%B", ref,
+            "--format=%H%n%s%n%an <%ae>%n%aI%n%P%n%n%B", "--end-of-options", ref, "--",
         ],
         capture_output=True, text=True, check=False,
     )
