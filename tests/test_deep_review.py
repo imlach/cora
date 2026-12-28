@@ -56,6 +56,22 @@ def test_local_tools_callable_returns_handler_output(tmp_path, monkeypatch):
     assert "needle.txt" in result
 
 
+@pytest.mark.parametrize("path", [None, "example.txt"])
+def test_git_show_rejects_option_shaped_ref_before_git(path, monkeypatch):
+    from cora.core.deep_review import _make_pydantic_ai_local_tools
+
+    def unexpected_git(*args, **kwargs):
+        pytest.fail("git_show passed an invalid ref to Git")
+
+    monkeypatch.setattr("cora.core.repo_tools.subprocess.run", unexpected_git)
+    tools = _make_pydantic_ai_local_tools(tool_arg_defaults=None)
+    git_show = next(tool for tool in tools if tool.name == "git_show")
+
+    result = asyncio.run(git_show.function(ref="--invalid-revision", path=path))
+
+    assert result.startswith("ERROR: git_show: ref must be")
+
+
 def test_grep_repo_tool_defaults_corpus_to_repo():
     """The `corpus` param is new; a caller that omits it (every existing
     tool-schema caller, and the model before it learns the new param)

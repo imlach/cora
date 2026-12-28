@@ -11,6 +11,8 @@ import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from cora.core import config as _c
 from cora.core.deep_review import _make_pydantic_ai_local_tools
 from cora.core.repo_tools import (
@@ -71,6 +73,27 @@ def test_git_show_small_file_untouched(tmp_path: Path):
     data = json.loads(local_git_show({"path": "small.md"}, root=root))
     assert data["content"] == "tiny\n"
     assert "truncated" not in data
+
+
+def test_git_show_reads_plain_revisions(tmp_path: Path):
+    root = _git_repo_with_big_file(tmp_path)
+    subprocess.run(["git", "branch", "review/topic"], cwd=root, check=True)
+    subprocess.run(["git", "tag", "v1.0"], cwd=root, check=True)
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+
+    for ref in ("HEAD", "review/topic", "refs/heads/review/topic", "v1.0", sha, sha[:12]):
+        metadata = json.loads(local_git_show({"ref": ref}, root=root))
+        assert metadata["sha"] == sha
+        assert metadata["subject"] == "init"
+        file = json.loads(local_git_show({"ref": ref, "path": "small.md"}, root=root))
+        assert file == {"ref": ref, "path": "small.md", "content": "tiny\n"}
+
+
+@pytest.mark.parametrize("ref", ["", "HEAD main", "HEAD~1", "main..HEAD", "HEAD:small.md", "HEAD\0"])
+def test_git_show_rejects_non_plain_revisions(tmp_path: Path, ref: str):
+    result = local_git_show({"ref": ref}, root=tmp_path)
+
+    assert result.startswith("ERROR: git_show: ref must be")
 
 
 # ── grep_repo char budget ───────────────────────────────────────────

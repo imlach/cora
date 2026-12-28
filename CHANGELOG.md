@@ -9,6 +9,8 @@ versions (e.g. `0.0.0.dev60+g257737d`).
 ## [Unreleased]
 
 ### Fixed
+- **BREAKING CHANGE:** Local `git_show` requires a plain Git ref or commit SHA
+  for file and metadata lookups. Omitting `ref` still selects `HEAD`.
 - The single formatting retry now uses configured terminal reasoning effort,
   provider preferences, and review-session metadata. Its deep-mode output
   ceiling uses the existing per-call limit rather than the aggregate budget.
