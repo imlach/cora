@@ -283,8 +283,8 @@ def _settle(run: ReviewRun, base: ReviewState) -> tuple[str, list[Finding]]:
     ]
     if run.delta_rewritten:
         parts.append(
-            "_The branch was rebased since then. Only files whose change in "
-            "this PR differs were read again._"
+            "_The branch was rebased or merged with its base since then. Only "
+            "files whose change in this PR differs were read again._"
         )
     if settled > level:
         parts.append(

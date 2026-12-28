@@ -616,7 +616,7 @@ def test_rebased_change_reviews_the_difference_with_the_earlier_findings(pr, mon
                        incremental_rebase=True)
     assert (result.review_scope, result.fallback_reason) == ("incremental", None)
     assert result.verdict == "looks good"
-    assert "rebased since then" in result.body
+    assert "merged with its base since then" in result.body
     assert f"+{fixed}" in pr.prompt and '-value = data["x"]' in pr.prompt
     assert "src/app.py:11 KeyError" in pr.prompt
     assert "rebased or merged with its base" in pr.prompt
