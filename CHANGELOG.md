@@ -16,6 +16,11 @@ versions (e.g. `0.0.0.dev60+g257737d`).
   token-count diagnostics.
 
 ### Added
+- **Incremental re-review across a rebase** (`CORA_INCREMENTAL_REBASE`,
+  opt-in). After a rebase, force-push or base merge, the review covers the
+  difference between the two commits for the files whose patch changed, with
+  the earlier findings. New fallback reason `unsupported-change`. Stored state
+  from another cora version now gives a full review.
 - **Opt-in incremental re-review** (`CORA_INCREMENTAL_REVIEW`). After a
   completed deep review, the next one checks the open findings and the changes
   since that commit instead of the whole PR. A carried blocker keeps the

@@ -337,6 +337,7 @@ class ReviewerConfig:
     incremental_max_rounds: int = _c.INCREMENTAL_MAX_ROUNDS
     incremental_max_delta_ratio: float = _c.INCREMENTAL_MAX_DELTA_RATIO
     incremental_delta_floor_chars: int = _c.INCREMENTAL_DELTA_FLOOR_CHARS
+    incremental_rebase: bool = _c.INCREMENTAL_REBASE
 
     # ── Trigger security ─────────────────────────────────────────────
     # Who may fire a review and at what capability. Enforcement is on by
@@ -593,6 +594,7 @@ class ReviewerConfig:
             incremental_max_rounds=getint(
                 "CORA_INCREMENTAL_MAX_ROUNDS", _c.INCREMENTAL_MAX_ROUNDS
             ),
+            incremental_rebase=getbool("CORA_INCREMENTAL_REBASE", _c.INCREMENTAL_REBASE),
         )
 
         # Wall-time ops overrides: an explicit

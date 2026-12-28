@@ -25,6 +25,11 @@ which are stale evidence at the new commit and are paid for on every turn.
 Why the merge base decides whether a delta is clean: a PR's own changes are
 `merge_base..head`. While the merge base stands still, `old_head..new_head`
 holds PR changes only. Merging the base branch into the PR moves it.
+
+After a rebase or base merge that range holds foreign changes, so the review
+is full. With `cfg.incremental_rebase` the PR's patch at the old commit is
+compared with its patch now, and the delta is `old_head` against `new_head`
+for the files whose patch differs.
 """
 
 from __future__ import annotations
@@ -41,6 +46,8 @@ from cora.core.incremental import (
     Finding,
     ReviewState,
     StateError,
+    changed_patch_paths,
+    content_diff,
     decode_state,
     drop_unchanged_code_findings,
     encode_state,
@@ -85,10 +92,12 @@ def _enabled(run: ReviewRun) -> bool:
 
 def _fingerprint(run: ReviewRun) -> str:
     """Hash of what shapes a review besides the primary model. No secrets."""
+    from cora import __version__
+
     cfg = run.cfg
     policy = cfg.escalation_policy
     parts = [
-        run.system_prompt, cfg.skip_t0, cfg.t1_continuation, cfg.t1_model,
+        __version__, run.system_prompt, cfg.skip_t0, cfg.t1_continuation, cfg.t1_model,
         cfg.t1_max_iterations, sorted(cfg.escalation_triggers),
         [(t.model, t.max_iterations) for t in policy.tiers] if policy else None,
         cfg.t2_disagreement, cfg.t2_model, cfg.t0_reasoning_effort,
@@ -137,11 +146,18 @@ def _plan(run: ReviewRun) -> tuple[ReviewState, str]:
     if cfg.force_full_review:
         raise StateError("forced")
     state = _load(run)
+    rewritten = ""
     if state.base_sha != run.merge_base_sha:
-        raise StateError("base-moved")
-    if _prc.fetch_compare_status(run.repo, state.head_sha, run.head_sha) != "ahead":
-        raise StateError("not-ancestor")
-    delta = _prc.fetch_compare_diff(run.repo, state.head_sha, run.head_sha)
+        rewritten = "base-moved"
+    elif _prc.fetch_compare_status(run.repo, state.head_sha, run.head_sha) != "ahead":
+        rewritten = "not-ancestor"
+    if not rewritten:
+        delta = _prc.fetch_compare_diff(run.repo, state.head_sha, run.head_sha)
+    elif cfg.incremental_rebase:
+        delta = _rewritten_delta(run, state)
+        run.delta_rewritten = True
+    else:
+        raise StateError(rewritten)
     if not delta.strip():
         raise StateError("no-changes")
     limit = max(
@@ -151,6 +167,25 @@ def _plan(run: ReviewRun) -> tuple[ReviewState, str]:
     if len(delta) > min(limit, cfg.diff_char_cap):
         raise StateError("delta-too-large")
     return state, delta
+
+
+def _rewritten_delta(run: ReviewRun, state: ReviewState) -> str:
+    """`state.head_sha` against this head, for the files whose change in the
+    PR differs. A file whose patch moved but whose content did not is left out."""
+    paths = changed_patch_paths(
+        _prc.fetch_compare_diff(run.repo, state.base_sha, state.head_sha),
+        _prc.fetch_compare_diff(run.repo, run.merge_base_sha, run.head_sha),
+    )
+    if len(paths) > _c.INCREMENTAL_REBASE_MAX_FILES:
+        raise StateError("delta-too-large")
+    return "".join(
+        content_diff(
+            path,
+            _prc.fetch_file_at(run.repo, path, state.head_sha),
+            _prc.fetch_file_at(run.repo, path, run.head_sha),
+        )
+        for path in paths
+    )
 
 
 def plan_incremental(run: ReviewRun) -> None:
@@ -165,11 +200,14 @@ def plan_incremental(run: ReviewRun) -> None:
     except Exception as exc:  # noqa: BLE001
         print(f"::warning::incremental planning failed: {type(exc).__name__}")
         run.fallback_reason = "compare-failed"
+    if run.incremental_base is None:
+        run.delta_rewritten = False
     base = run.incremental_base
     run.iter_log(
         f"agent_review scope pr_number={run.pr_number} scope={run.review_scope} "
         f"fallback_reason={run.fallback_reason or 'none'} round={run.review_round} "
-        f"since={base.head_sha if base else 'none'} delta_chars={len(run.delta_raw)}"
+        f"since={base.head_sha if base else 'none'} delta_chars={len(run.delta_raw)} "
+        f"rewritten={str(run.delta_rewritten).lower()}"
     )
 
 
@@ -182,6 +220,7 @@ def incremental_prompt(run: ReviewRun) -> str:
         run.incremental_base,
         head_sha=run.head_sha,
         unchanged=[p for p in parse_delta(run.diff_raw) if p not in changed],
+        rewritten=run.delta_rewritten,
     )
 
 
@@ -242,6 +281,11 @@ def _settle(run: ReviewRun, base: ReviewState) -> tuple[str, list[Finding]]:
         f"_Incremental review (round {run.review_round}) of the changes since "
         f"{base.head_sha}. The verdict covers the whole PR._",
     ]
+    if run.delta_rewritten:
+        parts.append(
+            "_The branch was rebased since then. Only files whose change in "
+            "this PR differs were read again._"
+        )
     if settled > level:
         parts.append(
             f"_(harness note: verdict raised from {words[level]} "

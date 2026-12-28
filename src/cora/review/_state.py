@@ -112,6 +112,8 @@ class ReviewRun:
     review_round: int = 0
     merge_base_sha: str = ""
     delta_raw: str = ""
+    # The delta compares two heads across a rebase or base merge.
+    delta_rewritten: bool = False
 
     # ── tier dispatch ───────────────────────────────────────────────
     budget: Budget | None = None
