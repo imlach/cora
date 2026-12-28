@@ -373,8 +373,9 @@ def _modes(lines: list[str]) -> list[str]:
 
 def changed_patch_paths(old: str, new: str) -> list[str]:
     """Paths whose change differs between two patches of one PR, including
-    files the PR no longer touches. Binary files, symlinks, submodules and
-    mode changes raise: a content diff would hide them from the review."""
+    files the PR no longer touches. Binary files, symlinks, submodules, mode
+    changes and new or deleted executables raise: a content diff would hide
+    them from the review."""
     before, after = _patch_sections(old), _patch_sections(new)
     paths: dict[str, None] = {}
     for path in [*after, *before]:
@@ -387,8 +388,9 @@ def changed_patch_paths(old: str, new: str) -> list[str]:
             _binary(lines)
             or _modes(was[1]) != _modes(now[1])
             or any(
-                line.startswith(("index ", "new file mode ", "deleted file mode "))
-                and line.endswith(("120000", "160000"))
+                line.startswith("index ") and line.endswith(("120000", "160000"))
+                or line.startswith(("new file mode ", "deleted file mode "))
+                and not line.endswith("100644")
                 for line in lines
             )
         ):

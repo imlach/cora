@@ -176,7 +176,7 @@ def _rewritten_delta(run: ReviewRun, state: ReviewState) -> str:
         _prc.fetch_compare_diff(run.repo, state.base_sha, state.head_sha),
         _prc.fetch_compare_diff(run.repo, run.merge_base_sha, run.head_sha),
     )
-    if len(paths) > _c.INCREMENTAL_REBASE_MAX_FILES:
+    if len(paths) > run.cfg.incremental_rebase_max_files:
         raise StateError("delta-too-large")
     return "".join(
         content_diff(

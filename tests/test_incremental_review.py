@@ -641,6 +641,8 @@ def test_rebased_blocker_stays_open_without_evidence(pr, monkeypatch):
         ("unsupported-change", _patch("a.py", "x"),
          "diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ\n",
          {}),
+        ("unsupported-change", _patch("a.py", "x"),
+         "diff --git a/run.sh b/run.sh\nnew file mode 100755\n--- /dev/null\n+++ b/run.sh\n", {}),
         ("delta-too-large", _patch("a.py", "x"),
          "".join(_patch(f"f{i}.py", "y") for i in range(41)), {}),
         ("compare-failed", _patch("a.py", "x"), _patch("a.py", "y"), {}),
@@ -878,6 +880,7 @@ def test_env_wiring_and_defaults():
     assert "review_state_url" not in repr(_redis_cfg())
     assert off.incremental_rebase is False
     assert _redis_cfg(CORA_INCREMENTAL_REBASE="true").incremental_rebase is True
+    assert _redis_cfg(CORA_INCREMENTAL_REBASE_MAX_FILES="5").incremental_rebase_max_files == 5
     on = _redis_cfg(
         CORA_REVIEW_STATE_TTL_S="60", CORA_INCREMENTAL_MAX_ROUNDS="5", CORA_FORCE_FULL_REVIEW="true"
     )
