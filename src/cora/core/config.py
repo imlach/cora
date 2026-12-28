@@ -723,3 +723,8 @@ INCREMENTAL_MAX_ROUNDS = 3
 # the floor: on a small PR every fix is a large share.
 INCREMENTAL_MAX_DELTA_RATIO = 0.5
 INCREMENTAL_DELTA_FLOOR_CHARS = 8_000
+# Opt-in. After a rebase, force-push or base merge, review the difference
+# between the two heads for the files whose change in the PR differs.
+INCREMENTAL_REBASE = False
+# Each such file costs two content reads; over this, the review is full.
+INCREMENTAL_REBASE_MAX_FILES = 40

@@ -95,6 +95,25 @@ def fetch_compare_diff(repo: str, old_sha: str, new_sha: str) -> str:
     )
 
 
+def fetch_file_at(repo: str, path: str, sha: str) -> str | None:
+    """One file's text at a commit; None when it does not exist there. Raises
+    on any other failure and on content that is not text."""
+    proc = subprocess.run(
+        [
+            "gh", "api", "-H", "Accept: application/vnd.github.raw+json",
+            f"/repos/{repo}/contents/{quote(path)}?ref={sha}",
+        ],
+        capture_output=True, timeout=_COMPARE_TIMEOUT_S,
+    )
+    if proc.returncode != 0:
+        if b"HTTP 404" in proc.stderr:
+            return None
+        raise RuntimeError(f"content read failed (rc={proc.returncode})")
+    if b"\0" in proc.stdout:
+        raise ValueError("binary content")
+    return proc.stdout.decode("utf-8")
+
+
 def fetch_author_association(repo: str, pr_number: str) -> str:
     """REST `author_association` for the PR (OWNER / MEMBER / … / NONE).
 

@@ -66,6 +66,15 @@ commit. The verdict still covers the whole PR. Quick mode is unaffected.
 | `CORA_REVIEW_STATE_TTL_S` | How long a review is remembered (default 259200, three days) |
 | `CORA_INCREMENTAL_MAX_ROUNDS` | Consecutive incremental rounds before a full review is forced (default 3) |
 | `CORA_FORCE_FULL_REVIEW` | Set to `true` to review the whole PR on this run |
+| `CORA_INCREMENTAL_REBASE` | Set to `true` to stay incremental after a rebase, force-push or base merge. Default `false` |
+| `CORA_INCREMENTAL_REBASE_MAX_FILES` | Most files such a delta may hold before the review is full (default 40) |
+
+With `CORA_INCREMENTAL_REBASE`, cora compares the PR's patch at the last
+reviewed commit with its patch now. It then reviews the difference between the
+two commits for the files whose patch differs, which can include changes from
+the base branch in those files. Files with an unchanged patch get no fresh
+look. A binary file, symlink, submodule, mode change or new executable in the
+difference, or more files than the cap, gives a full review.
 
 The store needs the `redis` extra, which the container image includes:
 `pip install "cora[redis] @ git+https://github.com/imlach/cora.git@main"`.
@@ -82,10 +91,11 @@ A review is full, with the reason in the log and in
 | --- | --- |
 | `no-store`, `no-state`, `store-error` | Nothing usable was loaded, or the last review was forgotten (see below) |
 | `state-invalid`, `schema-changed` | The stored state failed validation |
-| `model-changed`, `config-changed` | Another model, system prompt or tier setup |
+| `model-changed`, `config-changed` | Another model, system prompt, tier setup or cora version |
 | `shallower-mode` | The last review had a smaller tool budget |
-| `not-ancestor` | Rebase or force-push |
-| `base-moved` | The base branch was merged into the PR, so the delta holds foreign changes |
+| `not-ancestor` | Rebase or force-push, with `CORA_INCREMENTAL_REBASE` off |
+| `base-moved` | The merge base moved, with `CORA_INCREMENTAL_REBASE` off |
+| `unsupported-change` | A rewritten branch changed something a content diff cannot show |
 | `delta-too-large` | The delta is over half the PR diff (and over 8,000 characters), or over the diff cap |
 | `round-limit`, `forced` | `CORA_INCREMENTAL_MAX_ROUNDS` reached, or `CORA_FORCE_FULL_REVIEW` set |
 | `no-changes` | Same commit, or an empty one: a re-run asks for a fresh look |

@@ -25,6 +25,8 @@ from cora.core.incremental import (
     Finding,
     ReviewState,
     StateError,
+    changed_patch_paths,
+    content_diff,
     decode_state,
     drop_unchanged_code_findings,
     encode_state,
@@ -581,6 +583,126 @@ def test_feature_off_leaves_prompt_result_and_api_calls_alone(pr, monkeypatch):
     assert pr.store.blobs == saved
 
 
+# ── Rewritten history ────────────────────────────────────────────────
+
+
+def _patch(path, *added, at=1, index="1..2"):
+    body = "".join(f"+{line}\n" for line in added)
+    return (
+        f"diff --git a/{path} b/{path}\nindex {index} 100644\n--- a/{path}\n+++ b/{path}\n"
+        f"@@ -{at},1 +{at},{len(added) + 1} @@ def f():\n context\n{body}"
+    )
+
+
+def _rewrite(pr, monkeypatch, old, new, files):
+    """The branch is rebased from A (on BASE) to B (on BASE2)."""
+    pr.merge_base = BASE2
+    patches = {(BASE, A): old, (BASE2, B): new}
+    monkeypatch.setattr(prc_mod, "fetch_compare_diff", lambda repo, a, b: patches[a, b])
+    monkeypatch.setattr(prc_mod, "fetch_file_at", lambda repo, path, sha: files[path][sha == B])
+
+
+def test_rebased_change_reviews_the_difference_with_the_earlier_findings(pr, monkeypatch):
+    pr.review(A, RED)
+    old = _patch("src/app.py", 'value = data["x"]') + _patch("src/other.py", "b")
+    fixed = 'value = data.get("x", 0)'
+    # other.py moved with the base but the PR's change to it did not.
+    new = _patch("src/app.py", fixed, at=7) + _patch("src/other.py", "b", at=30, index="3..4")
+    _rewrite(pr, monkeypatch, old, new, {
+        "src/app.py": ('context\nvalue = data["x"]\n', f"context\n{fixed}\n"),
+    })
+    result = pr.review(B, f"🟢 looks good\n\nFixed.\n\n- F1: resolved — {FIX.replace('11', '2')}\n"
+                          "- F2: resolved — tests added",
+                       incremental_rebase=True)
+    assert (result.review_scope, result.fallback_reason) == ("incremental", None)
+    assert result.verdict == "looks good"
+    assert "merged with its base since then" in result.body
+    assert f"+{fixed}" in pr.prompt and '-value = data["x"]' in pr.prompt
+    assert "src/app.py:11 KeyError" in pr.prompt
+    assert "rebased or merged with its base" in pr.prompt
+    assert "diff --git a/src/other.py" not in pr.prompt
+    assert (pr.store.state.head_sha, pr.store.state.base_sha) == (B, BASE2)
+
+
+def test_rebased_blocker_stays_open_without_evidence(pr, monkeypatch):
+    pr.review(A, RED)
+    _rewrite(pr, monkeypatch, _patch("src/app.py", "one"), _patch("src/app.py", "two"),
+             {"src/app.py": ("context\none\n", "context\ntwo\n")})
+    result = pr.review(B, "🟢 looks good\n\nFine.", incremental_rebase=True)
+    assert result.verdict == "needs changes"
+
+
+@pytest.mark.parametrize(
+    ("reason", "old", "new", "files"),
+    [
+        ("no-changes", _patch("src/app.py", "x"), _patch("src/app.py", "x", at=9), {}),
+        ("unsupported-change", _patch("a.py", "x"),
+         "diff --git a/a.py b/a.py\nold mode 100644\nnew mode 100755\n", {}),
+        ("unsupported-change", _patch("a.py", "x"),
+         "diff --git a/i.png b/i.png\nindex 1..2 100644\nBinary files a/i.png and b/i.png differ\n",
+         {}),
+        ("unsupported-change", _patch("a.py", "x"),
+         "diff --git a/run.sh b/run.sh\nnew file mode 100755\n--- /dev/null\n+++ b/run.sh\n", {}),
+        ("delta-too-large", _patch("a.py", "x"),
+         "".join(_patch(f"f{i}.py", "y") for i in range(41)), {}),
+        ("compare-failed", _patch("a.py", "x"), _patch("a.py", "y"), {}),
+    ],
+)
+def test_rebase_fallbacks(pr, monkeypatch, reason, old, new, files):
+    pr.review(A, RED)
+    _rewrite(pr, monkeypatch, old, new, files)
+    result = pr.review(B, "🟢 looks good\n\nFine.", incremental_rebase=True)
+    assert (result.review_scope, result.fallback_reason) == ("full", reason)
+    assert "incremental review" not in pr.prompt and PR_DIFF in pr.prompt
+
+
+def test_another_cora_version_falls_back(pr, monkeypatch):
+    import cora
+
+    pr.review(A, RED)
+    monkeypatch.setattr(cora, "__version__", "0.0.1")
+    result = pr.review(B, "🟢 looks good\n\nFine.")
+    assert result.fallback_reason == "config-changed"
+
+
+def test_content_diff_shapes():
+    assert content_diff("a.py", "x\n", "x\n") == ""
+    added = parse_delta(content_diff("a.py", None, "value = 1\n"))["a.py"]
+    assert added.added == {"value = 1"} and not added.deleted
+    assert parse_delta(content_diff("a.py", "value = 1\n", None))["a.py"].deleted
+    forged = content_diff("a.py", "x\n", "y\rdiff --git a/b b/b\n")
+    assert list(parse_delta(forged)) == ["a.py"]
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout", "stderr", "expected"),
+    [
+        (0, b"a\r\n", b"", "a\r\n"),
+        (1, b"", b"gh: Not Found (HTTP 404)", None),
+        (1, b"", b"gh: Server Error (HTTP 502)", RuntimeError),
+        (0, b"a\0b", b"", ValueError),
+        (0, b"\xff", b"", ValueError),
+    ],
+)
+def test_fetch_file_at(monkeypatch, returncode, stdout, stderr, expected):
+    def run(argv, **kwargs):
+        assert argv[-1] == f"/repos/o/r/contents/dir/a%20b.py?ref={A}"
+        return subprocess.CompletedProcess(argv, returncode, stdout, stderr)
+
+    monkeypatch.setattr(prc_mod.subprocess, "run", run)
+    if isinstance(expected, type):
+        with pytest.raises(expected):
+            prc_mod.fetch_file_at("o/r", "dir/a b.py", A)
+    else:
+        assert prc_mod.fetch_file_at("o/r", "dir/a b.py", A) == expected
+
+
+def test_changed_patch_paths_cover_a_dropped_file_and_a_rename():
+    renamed = "diff --git a/old.py b/new.py\nrename from old.py\nrename to new.py\n"
+    paths = changed_patch_paths(_patch("gone.py", "x"), renamed)
+    assert sorted(paths) == ["gone.py", "new.py", "old.py"]
+
+
 def test_quick_mode_neither_reads_nor_writes_state(pr, monkeypatch):
     import cora.core.quick_review as quick_mod
 
@@ -756,6 +878,9 @@ def test_env_wiring_and_defaults():
     assert off.incremental_review is False and off.review_state_url is None
     assert (off.review_state_ttl_s, off.incremental_max_rounds) == (259_200, 3)
     assert "review_state_url" not in repr(_redis_cfg())
+    assert off.incremental_rebase is False
+    assert _redis_cfg(CORA_INCREMENTAL_REBASE="true").incremental_rebase is True
+    assert _redis_cfg(CORA_INCREMENTAL_REBASE_MAX_FILES="5").incremental_rebase_max_files == 5
     on = _redis_cfg(
         CORA_REVIEW_STATE_TTL_S="60", CORA_INCREMENTAL_MAX_ROUNDS="5", CORA_FORCE_FULL_REVIEW="true"
     )
