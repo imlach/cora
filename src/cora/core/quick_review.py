@@ -18,7 +18,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from cora.core import config as _c
-from cora.core.budget import PydanticAIUsageAdapter, resolve_run_usage
+from cora.core.budget import (
+    PydanticAIUsageAdapter,
+    resolve_run_usage,
+    run_counted,
+)
 
 if TYPE_CHECKING:
     from cora.config import ReviewerConfig
@@ -97,7 +101,9 @@ async def quick_review_call(
     # than a skipped review. See `cora.core.rate_limit` for the
     # full rationale and the service-ification follow-up note.
     async def _call():
-        return await agent.run(
+        return await run_counted(
+            agent,
+            budget,
             initial_user_prompt,
             deps=deps,
             model_settings=ModelSettings(
@@ -143,6 +149,7 @@ async def quick_review_call(
                     )
                     result = await _recover_quick(
                         agent=agent,
+                        budget=budget,
                         msgs=msgs,
                         deps=deps,
                         cfg=cfg,
@@ -194,6 +201,7 @@ async def quick_review_call(
 async def _recover_quick(
     *,
     agent,
+    budget,
     msgs: list,
     deps,
     cfg: ReviewerConfig,
@@ -219,7 +227,9 @@ async def _recover_quick(
         )
     )
     try:
-        return await agent.run(
+        return await run_counted(
+            agent,
+            budget,
             leadin,
             message_history=msgs,
             deps=deps,

@@ -35,9 +35,9 @@ def apply_cut_short_gate(run: ReviewRun) -> None:
     if not run.cut_short:
         return
     glyphs, words = run.cfg.verdict_glyphs, run.cfg.verdict_words
-    # The posted verdict is parsed with the default words and lowercased,
-    # while the CI and retraction gates write the configured ones.
-    blocking = run.verdict in (_c.VERDICT_WORDS[2], words[2].lower())
+    # A blocker verdict only comes from the parser, which reads the default
+    # words. The CI and retraction gates only ever lower it.
+    blocking = run.verdict == _c.VERDICT_WORDS[2]
     body = run.body_to_post
     while True:
         body, directive = parse_propose_patch_directive(body)

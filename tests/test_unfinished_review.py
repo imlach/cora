@@ -505,6 +505,16 @@ def test_tokens_of_failed_redraw_and_recovery_are_counted(script, cfg):
     assert budget.output_used == 2100
 
 
+def test_tokens_of_failed_quick_recovery_are_counted(script, monkeypatch):
+    script(_replies(_spiral(500), _spiral(700)))
+
+    result, _reporter = _review(
+        monkeypatch, max_tool_iterations=0, spiral_recovery=True
+    )
+
+    assert result.budget.output_used == 1200
+
+
 def test_spiral_recovery_gets_one_request(script):
     model = script(_replies(_spiral(), _spiral(), _tool_call(3)))
 
