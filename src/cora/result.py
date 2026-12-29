@@ -41,5 +41,8 @@ class ReviewResult:
     # although the feature is on, and the consecutive incremental round
     # (0 = full).
     review_scope: str = "full"
+    # Why the review was written before the agent finished
+    # ("max_iterations" | "reasoning_spiral"), else None. Never approves.
+    cut_short: str | None = None
     fallback_reason: str | None = None
     review_round: int = 0

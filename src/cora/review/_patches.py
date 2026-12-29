@@ -2,7 +2,8 @@
 
 Soft-fail throughout; never blocks the comment post. Owns the loop
 guard (skip when the App's own bot identity authored the head
-commit), the trigger-policy comment-only suppression, the minor-verdict
+commit), the comment-only suppression (trigger policy, or a review cut short),
+the minor-verdict
 gate, the mandatory T2 escalation on patch verdicts (reusing the
 second-opinion run when one fired), the dispatch through
 `Reporter.dispatch_patch`, and the outcome footer appended to the
@@ -57,14 +58,19 @@ async def dispatch_patches(run: ReviewRun) -> None:
         else None
     )
 
-    if run.trigger_degraded:
-        # Comment-only ceiling (trigger policy): strip any directive the
-        # model emitted from the comment body and drop it — the verdict
-        # comment + check-run are the only writes a degraded run makes.
+    if run.trigger_degraded or run.cut_short:
+        # Comment-only: strip any directive the model emitted from the
+        # comment body and drop it — the verdict comment + check-run are the
+        # only writes a degraded or cut-short run makes.
         body_to_post, patch_directive = parse_propose_patch_directive(body_to_post)
         if patch_directive is not None:
             _gha_log(
-                "propose_patch suppressed — trigger-policy comment-only ceiling"
+                "propose_patch suppressed — "
+                + (
+                    "review cut short"
+                    if run.cut_short
+                    else "trigger-policy comment-only ceiling"
+                )
             )
             patch_directive = None
     elif _is_self_authored(latest_author, loop_guard_bot_login):

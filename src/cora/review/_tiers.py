@@ -321,6 +321,12 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
     else:
         _gha_log("deep mode: dispatching via deep_review_call")
         run.tiers_run.append(model)
+        # What no later tier will pick up, T0 has to finish itself.
+        force_verdict_on = set()
+        if policy.next_tier(0) is None or "wall_hit" not in policy.escalate_on:
+            force_verdict_on.add("max_iterations")
+        if not cfg.spiral_escalation:
+            force_verdict_on.add("reasoning_spiral")
         (
             run.final_body,
             run.terminated_reason,
@@ -351,6 +357,7 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
             gha_log=run.iter_log,
             cfg=cfg,
             git_provider=run.git,
+            force_verdict_on=frozenset(force_verdict_on),
         )
 
     # Tool-use trajectory capture (opt-in; no-op unless
@@ -409,7 +416,8 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
     #     model said anything, so there's no trajectory to resume; T1
     #     runs on a different endpoint and starts fresh.
     #   - exhausted spiral (`cfg.spiral_escalation` killswitch) — T0's
-    #     draw spiralled and the bounded re-draw spiralled again. The
+    #     draw spiralled and the bounded re-draw (and the opt-in recovery
+    #     turn) failed too. The
     #     spiral is a property of the T0 reasoning model, not the PR, so
     #     T1 resumes the committed trajectory instead of the review
     #     soft-failing to a cancelled check-run. Other
@@ -425,9 +433,13 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
         run.terminated_reason == "per_call_timeout"
         and not has_model_response(t0_messages)
     )
-    spiral_escalation = (
-        cfg.spiral_escalation
-        and run.terminated_reason == "agent-loop-errored: spiral-redraw-exhausted"
+    spiral_escalation = cfg.spiral_escalation and (
+        run.terminated_reason or ""
+    ).startswith(
+        (
+            "agent-loop-errored: spiral-redraw-exhausted",
+            "agent-loop-errored: spiral-recovery-failed",
+        )
     )
     required_tool_retry = run.terminated_reason == "required-tool-unhonored"
     # Parse the T0 verdict up front so the blocker / low_confidence
@@ -545,6 +557,8 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
         from cora.core.litellm_capture import served_model_from_messages
 
         _t0_served = served_model_from_messages(t0_messages)
+        # The flag describes the body that posts, which may now be T1's.
+        t0_cut_short, budget.cut_short = budget.cut_short, None
         outcome = await run_escalation(
             policy, esc_ctx, _continuation_tier_runner(esc_ctx.extra)
         )
@@ -554,16 +568,28 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
             t0_served=_t0_served,
             t1_served=budget.resolved_model,
         )
-        if outcome.body:
+        # A finished blocker review is not replaced by a cut-short one.
+        keep_t0 = bool(
+            outcome.body
+            and budget.cut_short
+            and not t0_cut_short
+            and _t0_interim.verdict == cfg.verdict_words[2]
+        )
+        if keep_t0:
+            _gha_log("T1 was cut short; keeping T0's blocker review")
+        if not outcome.body or keep_t0:
+            budget.cut_short = t0_cut_short
+        if outcome.body and not keep_t0:
             # T1 produced a verdict — adopt it. The connector mapped the
             # entry path to the finish-line `terminated_reason`.
+            run.body_from_t1 = True
             run.final_body = outcome.body
             run.terminated_reason = outcome.terminated_reason
             if outcome.tools:
                 run.tools_available = sorted(
                     set(run.tools_available) | set(outcome.tools)
                 )
-        else:
+        elif not keep_t0:
             # T1 also failed; the connector returned the T0
             # terminated_reason so the original wall-hit isn't masked.
             run.terminated_reason = outcome.terminated_reason
@@ -691,6 +717,8 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
         )
     # Otherwise (success, or max_iterations / wall_time /
     # budget_exhausted) fall through to the shared finalize path.
+    # Read before the second opinion, which shares the budget.
+    run.cut_short = budget.cut_short
     return None
 
 

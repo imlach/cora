@@ -92,7 +92,9 @@ _UNPROCESSED_TOOL_STUB = (
     "without it; re-issue the call only if the finding depends on it.]"
 )
 
-# Last-turn elicitation, sent when T1 trips its iteration cap.
+# Last-turn elicitation, sent when the last tier runs out of iterations or
+# its reasoning does not terminate (`deep_review.py` sends it for T0 when no
+# tier follows).
 #
 # Nothing in the loop ever reserved a turn for the final answer:
 # `UsageLimits(request_limit=N)` raises *before* dispatching request N+1,
@@ -106,17 +108,17 @@ _UNPROCESSED_TOOL_STUB = (
 #
 # Sent with `tool_choice="none"` — the model has no calls left, so
 # telling it to keep verifying would waste the turn. The wording leans on
-# that: report what the trajectory supports, and say where the budget ran
-# out rather than asserting anything unchecked.
+# that: report what the trajectory supports, and say what went unchecked
+# rather than asserting anything unverified.
 FINAL_ANSWER_ELICITATION_PROMPT = (
-    "You have reached the iteration cap. No further tool calls will run — "
+    "This review is being cut short. No further tool calls will run — "
     "any you request now will be discarded. The conversation above is your "
     "own working state: tool results, verified facts, partial findings. "
     "**Write the review now from what that state already establishes**, "
     "then emit the standard `Verdict:` line and review body. Report only "
-    "findings the evidence above supports. Where you ran out of budget "
-    "before checking something, say so plainly instead of asserting a "
-    "conclusion you did not verify."
+    "findings the evidence above supports. Say that the review was cut "
+    "short and what you did not check. Something you did not check is not "
+    "something you found to be correct."
 )
 
 
@@ -208,58 +210,77 @@ async def _elicit_final_answer(
     model_settings,
     pr_number: str,
     log: Callable[[str], None],
+    phase: str = "T1",
+    deadline_monotonic: float | None = None,
 ) -> tuple[str, object | None]:
-    """Convert a capped trajectory into a verdict with one tool-free turn.
+    """Convert a cut-off trajectory into a verdict with a tool-free turn.
 
-    Returns `(body, run)` — `("", None)` when the turn produced nothing
-    usable, so the caller keeps its existing cap-trip reason. The run
-    handle comes back so the caller can account its tokens.
+    Returns `(body, run)` — `body` is "" when nothing usable came out, so the
+    caller keeps its existing reason. The run handle comes back so the caller
+    can account its tokens.
+
+    A turn can spend its whole completion budget reasoning. It is then tried
+    once more at `conclusion_retry_reasoning_effort`.
 
     Must be called inside the open `async with agent:` context: the
     framework still lists the MCP toolsets to build the request even when
     `tool_choice="none"` forbids calling them.
 
     Best-effort by construction. A backend that ignores `tool_choice="none"`
-    answers with a tool call, `request_limit=1` trips, and we return empty
-    — exactly what this path produced before, never worse.
+    answers with a tool call, `request_limit=1` trips, and we return empty.
     """
     from pydantic_ai import UsageLimits
 
+    from cora.core import spiral as _spiral
+
     history = _reconcile_unprocessed_tool_calls(messages, log=log)
-    effort = getattr(getattr(deps, "cfg", None), "conclusion_reasoning_effort", None)
-    if effort:
-        model_settings = dict(model_settings or {})
-        model_settings["extra_body"] = {
-            **model_settings.get("extra_body", {}), "reasoning_effort": effort,
-        }
-    try:
-        run = await agent.run(
-            FINAL_ANSWER_ELICITATION_PROMPT,
-            message_history=history,
-            deps=deps,
-            model_settings=model_settings,
-            usage_limits=UsageLimits(request_limit=1),
-        )
-    except Exception as exc:  # noqa: BLE001 — elicitation is best-effort
-        log(
-            f"agent_review iter pr_number={pr_number} phase=T1 "
-            f"event=final_answer_elicitation outcome=errored "
-            f"detail=\"{exc!s:.120}\""
-        )
-        return "", None
-    body = run.output if isinstance(run.output, str) else str(run.output)
-    if not body.strip():
-        log(
-            f"agent_review iter pr_number={pr_number} phase=T1 "
-            "event=final_answer_elicitation outcome=empty"
-        )
-        return "", run
-    log(
-        f"agent_review iter pr_number={pr_number} phase=T1 "
-        f"event=final_answer_elicitation outcome=recovered "
-        f"body_chars={len(body)}"
+    cfg = getattr(deps, "cfg", None)
+    efforts = [getattr(cfg, "conclusion_reasoning_effort", None)]
+    retry_effort = getattr(cfg, "conclusion_retry_reasoning_effort", None)
+    if retry_effort:
+        efforts.append(retry_effort)
+    event = (
+        f"agent_review iter pr_number={pr_number} phase={phase} "
+        "event=final_answer_elicitation"
     )
-    return body, run
+    run = None
+    for attempt, effort in enumerate(efforts, start=1):
+        if (
+            deadline_monotonic is not None
+            and time.monotonic() >= deadline_monotonic
+        ):
+            log(f"{event} outcome=skipped reason=deadline_passed")
+            break
+        settings = dict(model_settings or {})
+        if effort:
+            settings["extra_body"] = {
+                **settings.get("extra_body", {}), "reasoning_effort": effort,
+            }
+        try:
+            run = await agent.run(
+                FINAL_ANSWER_ELICITATION_PROMPT,
+                message_history=history,
+                deps=deps,
+                model_settings=settings,
+                usage_limits=UsageLimits(request_limit=1),
+            )
+        except Exception as exc:  # noqa: BLE001 — elicitation is best-effort
+            log(
+                f"{event} outcome=errored attempt={attempt} "
+                f"detail=\"{exc!s:.120}\""
+            )
+            if _spiral.is_completion_ceiling_exception(exc):
+                continue
+            break
+        body = run.output if isinstance(run.output, str) else str(run.output)
+        if body.strip():
+            log(
+                f"{event} outcome=recovered attempt={attempt} "
+                f"body_chars={len(body)}"
+            )
+            return body, run
+        log(f"{event} outcome=empty attempt={attempt}")
+    return "", run
 
 
 async def continue_on_t1(
@@ -335,7 +356,7 @@ async def continue_on_t1(
     is unlikely if T0 succeeded, but still returns the distinct
     `mcp-connect-failed` reason for finalize-path consistency.
     """
-    from pydantic_ai import ModelSettings, UsageLimits
+    from pydantic_ai import ModelSettings, UsageLimits, capture_run_messages
     from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
 
     from cora.core.agent import (
@@ -483,8 +504,10 @@ async def continue_on_t1(
     stream_on = cfg is not None and cfg.stream_detection
     result = None
     messages: list = []
-    # Verdict recovered by the end-of-loop elicitation, if it ran.
+    # Verdict recovered by the end-of-loop elicitation, if it ran, and why
+    # the loop needed one.
     elicited_body: str = ""
+    cut_cause: str | None = None
     # Set when the cap trip left the grounding contract unsatisfied, so
     # the terminal reason is decided after the agent context has closed.
     grounding_failed: bool = False
@@ -759,58 +782,9 @@ async def continue_on_t1(
                         reason="no_committed_prefix",
                     )
                 else:
-                    try:
-                        redraw = await agent.run(
-                            # Pure re-send unless an aborted stream left
-                            # visible text — then resume from it.
-                            (
-                                _spiral.build_resume_leadin(redraw_prior_text)
-                                if redraw_prior_text.strip()
-                                else None
-                            ),
-                            message_history=prefix,
-                            deps=deps,
-                            model_settings=ModelSettings(
-                                max_tokens=(
-                                    cfg.deep_max_output_tokens
-                                    if cfg is not None
-                                    else _c.DEEP_MAX_OUTPUT_TOKENS
-                                ),
-                                temperature=0.2,
-                                timeout=timeout_s,
-                                **_merge_extra_bodies(
-                                    _reasoning_effort_extra_body(
-                                        cfg.t1_reasoning_effort
-                                        if cfg is not None
-                                        else None
-                                    ),
-                                ),
-                            ),
-                            usage_limits=UsageLimits(
-                                request_limit=max(
-                                    1, max_iterations - redraw_from_turn
-                                )
-                            ),
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        log_spiral_redraw(
-                            phase="T1",
-                            pr_number=pr_number,
-                            turn=redraw_from_turn,
-                            outcome=(
-                                "spiralled_again"
-                                if _spiral.is_completion_ceiling_exception(exc)
-                                else "errored"
-                            ),
-                            log=gha_log,
-                            detail=f'"{exc!s:.120}"',
-                        )
-                    else:
-                        redraw_messages = list(redraw.all_messages())
-                        redraw_tools = _spiral.tool_call_names(
-                            redraw_messages, start=len(prefix)
-                        )
-                        for name in redraw_tools:
+                    def _count_redraw_tools(history: list) -> list[str]:
+                        names = _spiral.tool_call_names(history, start=len(prefix))
+                        for name in names:
                             tool_call_counter[name] = (
                                 tool_call_counter.get(name, 0) + 1
                             )
@@ -818,31 +792,106 @@ async def continue_on_t1(
                                 budget.add_tool_call(name)
                             except Exception:  # noqa: BLE001
                                 pass
-                        result = redraw
-                        _account(redraw)
-                        messages = redraw_messages
-                        log_spiral_redraw(
-                            phase="T1",
-                            pr_number=pr_number,
-                            turn=redraw_from_turn,
-                            outcome="recovered",
-                            log=gha_log,
-                            redraw_tool_calls=len(redraw_tools),
-                        )
+                        return names
 
-            # Iteration cap tripped with no body. T1 is the last tier, so
-            # spend one tool-free turn eliciting a verdict from the
-            # trajectory it already built — the same job
-            # `_CONTINUATION_PROMPT` does across the T0→T1 boundary, done
-            # within the tier because there is no tier after this one.
-            # Inside `async with agent` so the toolsets are still listable.
+                    with capture_run_messages() as redraw_history:
+                        try:
+                            redraw = await agent.run(
+                                # Pure re-send unless an aborted stream left
+                                # visible text — then resume from it.
+                                (
+                                    _spiral.build_resume_leadin(redraw_prior_text)
+                                    if redraw_prior_text.strip()
+                                    else None
+                                ),
+                                message_history=prefix,
+                                deps=deps,
+                                model_settings=ModelSettings(
+                                    max_tokens=(
+                                        cfg.deep_max_output_tokens
+                                        if cfg is not None
+                                        else _c.DEEP_MAX_OUTPUT_TOKENS
+                                    ),
+                                    temperature=0.2,
+                                    timeout=timeout_s,
+                                    **_merge_extra_bodies(
+                                        _reasoning_effort_extra_body(
+                                            cfg.t1_reasoning_effort
+                                            if cfg is not None
+                                            else None
+                                        ),
+                                    ),
+                                ),
+                                usage_limits=UsageLimits(
+                                    request_limit=max(
+                                        1, max_iterations - redraw_from_turn
+                                    )
+                                ),
+                            )
+                        except UsageLimitExceeded:
+                            # The re-draw answered and ran on until the cap.
+                            messages = list(redraw_history) or messages
+                            _count_redraw_tools(messages)
+                            early_terminated_reason = "max_iterations"
+                            log_spiral_redraw(
+                                phase="T1",
+                                pr_number=pr_number,
+                                turn=redraw_from_turn,
+                                outcome="cap_reached",
+                                log=gha_log,
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            log_spiral_redraw(
+                                phase="T1",
+                                pr_number=pr_number,
+                                turn=redraw_from_turn,
+                                outcome=(
+                                    "spiralled_again"
+                                    if _spiral.is_completion_ceiling_exception(exc)
+                                    else "errored"
+                                ),
+                                log=gha_log,
+                                detail=f'"{exc!s:.120}"',
+                            )
+                        else:
+                            redraw_messages = list(redraw.all_messages())
+                            redraw_tools = _count_redraw_tools(redraw_messages)
+                            result = redraw
+                            _account(redraw)
+                            messages = redraw_messages
+                            log_spiral_redraw(
+                                phase="T1",
+                                pr_number=pr_number,
+                                turn=redraw_from_turn,
+                                outcome="recovered",
+                                log=gha_log,
+                                redraw_tool_calls=len(redraw_tools),
+                            )
+
+            # No body because the turns ran out, or because the model's
+            # reasoning did not terminate. T1 is the last tier, so spend a
+            # tool-free turn eliciting a verdict from the trajectory it
+            # already built. Inside `async with agent` so the toolsets are
+            # still listable.
             #
-            # Only `max_iterations`: a `wall_time` or `per_call_timeout`
-            # trip means the clock, not the turn count, ran out, and
-            # another model call is the one thing that path cannot afford.
-            if early_terminated_reason == "max_iterations" and result is None:
+            # Not for `wall_time` or `per_call_timeout`: there the clock ran
+            # out, and another model call is what that path cannot afford.
+            if result is None:
+                from cora.core import spiral as _spiral
+
+                history = messages
+                if early_terminated_reason == "max_iterations":
+                    cut_cause = "max_iterations"
+                elif (
+                    early_terminated_reason is None
+                    and redraw_from_turn is not None
+                    and not _spiral.extract_final_text(messages).strip()
+                ):
+                    cut_cause = "reasoning_spiral"
+                    history = _spiral.committed_prefix(messages)
+            if cut_cause is not None:
                 if contract_armed and not initial_tool_contract_satisfied(
-                    messages, gha_log=gha_log, pr_number=pr_number, phase="T1"
+                    history, gha_log=gha_log, pr_number=pr_number, phase="T1"
                 ):
                     # Grounding never happened, so there is no verified
                     # trajectory to write up. Eliciting here would produce
@@ -852,21 +901,10 @@ async def continue_on_t1(
                     # below, and a raising context-exit would land in the
                     # outer handler and lose the reason.
                     grounding_failed = True
-                elif not (
-                    loop_deadline_monotonic is None
-                    or time.monotonic() < loop_deadline_monotonic
-                ):
-                    # Turns ran out and so did the clock. One more model
-                    # call is what this path cannot afford.
-                    gha_log(
-                        f"agent_review iter pr_number={pr_number} phase=T1 "
-                        "event=final_answer_elicitation outcome=skipped "
-                        "reason=deadline_passed"
-                    )
                 else:
-                    elicited, elicit_run = await _elicit_final_answer(
+                    elicited_body, elicit_run = await _elicit_final_answer(
                         agent,
-                        messages=messages,
+                        messages=history,
                         deps=deps,
                         model_settings=ModelSettings(
                             max_tokens=(
@@ -889,6 +927,7 @@ async def continue_on_t1(
                         ),
                         pr_number=pr_number,
                         log=gha_log,
+                        deadline_monotonic=loop_deadline_monotonic,
                     )
                     account_run_usage(
                         budget,
@@ -896,8 +935,6 @@ async def continue_on_t1(
                         log=gha_log,
                         fallback=f"unknown (T1 on {t1_model_alias}, no header or body model)",
                     )
-                    if elicited:
-                        elicited_body = elicited
     except Exception as exc:  # noqa: BLE001
         # See deep_review.py for the rationale — preserve an inner
         # wall-hit reason if one was already set; only treat outer
@@ -925,7 +962,12 @@ async def continue_on_t1(
 
     # Re-draw exhausted: keep whatever the spiralled turn said rather
     # than dropping T1's contribution. Same salvage rule as T0.
-    if redraw_from_turn is not None and result is None and early_terminated_reason is None:
+    if (
+        redraw_from_turn is not None
+        and result is None
+        and early_terminated_reason is None
+        and not elicited_body
+    ):
         from cora.core import spiral as _spiral
 
         salvage = _spiral.extract_final_text(messages)
@@ -938,17 +980,16 @@ async def continue_on_t1(
                 f"T1 re-draw did not recover (PR #{pr_number}) — posting "
                 f"the truncated turn ({len(salvage)} chars)"
             )
-            budget.output_incomplete = True
+            budget.mark_cut_short("reasoning_spiral")
             return salvage, None, tools_available
         return "", "agent-loop-errored: spiral-redraw-exhausted", tools_available
 
-    # A verdict the elicitation recovered posts like any other T1 body:
-    # `None` here lets the connector map the entry tag onto the finish
-    # line, so a skip-T0 review that got this far reads
-    # `t1-classifier-large` instead of dying as "no review produced".
+    # The elicited verdict posts, marked cut short so it cannot approve. The
+    # reason stays the cause, so a caller can tell it from a finished review.
     # The grounding contract was checked before the elicitation ran.
     if elicited_body:
-        return elicited_body, None, tools_available
+        budget.mark_cut_short(cut_cause)
+        return elicited_body, cut_cause, tools_available
 
     if early_terminated_reason is not None:
         return "", early_terminated_reason, tools_available

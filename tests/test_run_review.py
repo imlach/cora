@@ -13,6 +13,8 @@ from __future__ import annotations
 import time
 from typing import ClassVar
 
+import pytest
+
 import cora.core.pr_context as prc_mod
 import cora.core.pretrigger as pretrigger_mod
 import cora.review as review_mod
@@ -1163,3 +1165,148 @@ def test_deep_format_retry_uses_terminal_settings_and_per_call_cap(monkeypatch):
     assert captured["retry"]["reasoning_effort"] == "low"
     assert captured["provider"] == {"order": ["example"]}
     assert captured["headers"] == {"x-review-session": "test-session"}
+
+
+# ── Unfinished reviews ───────────────────────────────────────────────
+
+
+def _run_deep(monkeypatch, *, t0, t1=None, **cfg_overrides):
+    """Run a deep review over stubbed tiers. `t0` / `t1` are
+    `(body, terminated_reason, cut_short)`."""
+    _patch_common(monkeypatch)
+    import cora.core.continuation as cont_mod
+    import cora.core.deep_review as deep_mod
+
+    seen: dict = {}
+
+    async def fake_deep(**kwargs):
+        seen["force_verdict_on"] = kwargs["force_verdict_on"]
+        body, reason, cut = t0
+        if cut:
+            kwargs["budget"].mark_cut_short(cut)
+        return body, reason, ["grep_repo"], ["a-message"]
+
+    async def fake_t1(**kwargs):
+        seen["t1"] = True
+        body, reason, cut = t1
+        if cut:
+            kwargs["budget"].mark_cut_short(cut)
+        return body, reason, ["grep_repo"]
+
+    monkeypatch.setattr(deep_mod, "deep_review_call", fake_deep)
+    monkeypatch.setattr(cont_mod, "continue_on_t1", fake_t1)
+    reporter = RecordingReporter()
+    cfg = _cfg(max_tool_iterations=12, **cfg_overrides)
+    result = run_review(cfg, reporter=reporter, retrieval=NullRetrievalProvider())
+    return result, reporter, seen
+
+
+@pytest.mark.parametrize(
+    ("body", "verdict", "external_id"),
+    [
+        ("🟢 looks good\n\nNo issues.", None, "cora:incomplete:max_iterations"),
+        ("🟡 minor\n\nA nit.", None, "cora:incomplete:max_iterations"),
+        (
+            "🔴 needs changes\n\n- 🚨 **Blocker:** broken.",
+            "needs changes",
+            "cora:verdict:max_iterations",
+        ),
+    ],
+)
+def test_cut_short_review_never_approves(monkeypatch, body, verdict, external_id):
+    result, reporter, _seen = _run_deep(
+        monkeypatch, t0=(body, "max_iterations", "max_iterations")
+    )
+
+    assert (result.verdict, result.conclusion) == (verdict, "failure")
+    assert result.cut_short == "max_iterations"
+    assert "Review cut short" in result.body
+    assert "looks good" not in result.body
+    check = reporter.complete_calls[-1]
+    assert check["conclusion"] == "failure"
+    assert check["external_id"] == external_id
+    assert "cut short" in check["verdict_line"]
+    assert reporter.reviews == [result]
+
+
+@pytest.mark.parametrize(
+    ("t1_on", "expected"),
+    [(False, {"max_iterations"}), (True, set())],
+)
+def test_t0_forces_a_verdict_only_when_no_tier_follows(monkeypatch, t1_on, expected):
+    _result, _reporter, seen = _run_deep(
+        monkeypatch,
+        t0=("🟢 looks good\n\nFine.", None, None),
+        t1_continuation=t1_on,
+    )
+
+    assert seen["force_verdict_on"] == expected
+
+
+def test_cut_short_t1_body_is_marked_and_attributed(monkeypatch):
+    result, _reporter, _seen = _run_deep(
+        monkeypatch,
+        t0=("", "max_iterations", None),
+        t1=("🟢 looks good\n\nFine.", "max_iterations", "max_iterations"),
+        t1_continuation=True,
+    )
+
+    assert result.conclusion == "failure"
+    assert result.terminated_reason == "max_iterations"
+    assert len(result.tiers_run) == 2
+
+
+def test_finished_t1_review_clears_a_cut_short_t0(monkeypatch):
+    result, _reporter, _seen = _run_deep(
+        monkeypatch,
+        t0=("partial", None, "reasoning_spiral"),
+        t1=("🟢 looks good\n\nFine.", None, None),
+        t1_continuation=True,
+        escalation_triggers=frozenset({"low_confidence"}),
+    )
+
+    assert (result.conclusion, result.cut_short) == ("success", None)
+
+
+def test_cut_short_t1_does_not_replace_a_finished_blocker(monkeypatch):
+    result, _reporter, _seen = _run_deep(
+        monkeypatch,
+        t0=("🔴 needs changes\n\n- 🚨 **Blocker:** broken.", None, None),
+        t1=("🟢 looks good\n\nFine.", "max_iterations", "max_iterations"),
+        t1_continuation=True,
+        escalation_triggers=frozenset({"blocker"}),
+    )
+
+    assert (result.verdict, result.cut_short) == ("needs changes", None)
+    assert "broken" in result.body
+
+
+def test_failed_spiral_recovery_escalates_to_t1(monkeypatch):
+    result, _reporter, seen = _run_deep(
+        monkeypatch,
+        t0=(
+            "",
+            "agent-loop-errored: spiral-recovery-failed UnexpectedModelBehavior()",
+            None,
+        ),
+        t1=("🟢 looks good\n\nFine.", None, None),
+    )
+
+    assert seen["t1"]
+    assert result.terminated_reason == "t1-spiral-escalation"
+    assert result.conclusion == "success"
+
+
+def test_cut_short_review_proposes_no_patch(monkeypatch):
+    result, reporter, _seen = _run_deep(
+        monkeypatch,
+        t0=(
+            f"🟡 minor\n\nA finding.\n\n{_patch_directive()}\n",
+            "max_iterations",
+            "max_iterations",
+        ),
+        propose_patch_dispatch=True,
+    )
+
+    assert reporter.dispatches == []
+    assert "PROPOSE_PATCH" not in result.body

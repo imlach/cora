@@ -201,7 +201,8 @@ class KvContinuationConnector(EscalationConnector):
             # `terminated_reason` distinguishes the T1 entry paths.
             return EscalationOutcome(
                 body=t1_body,
-                terminated_reason=_T1_SUCCESS_REASON[tag],
+                # A body cut short keeps its cause instead.
+                terminated_reason=t1_terminated or _T1_SUCCESS_REASON[tag],
                 tools=t1_tools,
                 tier_ran=t1_model,
             )

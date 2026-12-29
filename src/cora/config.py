@@ -149,6 +149,9 @@ class ReviewerConfig:
     no_progress_evidence_limit: int = _c.NO_PROGRESS_EVIDENCE_LIMIT
     no_progress_tool_limit: int = _c.NO_PROGRESS_TOOL_LIMIT
     conclusion_reasoning_effort: str | None = _c.CONCLUSION_REASONING_EFFORT
+    conclusion_retry_reasoning_effort: str | None = (
+        _c.CONCLUSION_RETRY_REASONING_EFFORT
+    )
     max_tool_iterations: int = _c.DEFAULT_MAX_TOOL_ITERATIONS
     t0_wall_time_s: int = _c.DEFAULT_T0_WALL_TIME_S
     t1_wall_time_s: int = _c.DEFAULT_T1_WALL_TIME_S
@@ -483,6 +486,10 @@ class ReviewerConfig:
             ),
             conclusion_reasoning_effort=get(
                 "CORA_CONCLUSION_REASONING_EFFORT", _c.CONCLUSION_REASONING_EFFORT
+            ),
+            conclusion_retry_reasoning_effort=get(
+                "CORA_CONCLUSION_RETRY_REASONING_EFFORT",
+                _c.CONCLUSION_RETRY_REASONING_EFFORT,
             ),
             max_tool_iterations=getint("MAX_TOOL_ITERATIONS", _c.DEFAULT_MAX_TOOL_ITERATIONS),
             # Per-call completion ceiling for the tier (deep) legs. Sized

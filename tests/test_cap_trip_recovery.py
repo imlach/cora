@@ -190,13 +190,14 @@ def test_cap_trip_elicits_a_verdict_instead_of_dying():
     on tool calls used to end with no body at all. It now spends one more
     turn writing the review from what it verified."""
     agent, _calls = _build_agent(elicited="🟢 looks good\n\nVerdict: approve")
+    budget = _budget()
 
-    body, terminated, tools = _run_t1(agent, budget=_budget())
+    body, terminated, tools = _run_t1(agent, budget=budget)
 
     assert "Verdict: approve" in body
-    # `None` — so the connector maps the entry tag onto the finish line
-    # (`t1-classifier-large`) rather than reporting a failure.
-    assert terminated is None
+    # The cause stays on the result, and the flag stops it approving.
+    assert terminated == "max_iterations"
+    assert budget.cut_short == "max_iterations"
     assert tools == ["git_show", "grep_repo"]
 
 

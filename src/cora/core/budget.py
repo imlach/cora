@@ -90,6 +90,13 @@ class Budget:
     # A model run ended at the completion ceiling, or its text was salvaged:
     # the posted review may miss findings. Read by incremental re-review.
     output_incomplete: bool = False
+    # Why the posted review was written before the loop finished, else None.
+    # Such a review never approves (`review/_cut_short.py`).
+    cut_short: str | None = None
+
+    def mark_cut_short(self, cause: str) -> None:
+        self.cut_short = cause
+        self.output_incomplete = True
 
     @classmethod
     def from_config(cls, cfg) -> Budget:
