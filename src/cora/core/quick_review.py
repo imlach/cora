@@ -89,6 +89,7 @@ async def quick_review_call(
     # Spiral-recovery flag (default-OFF). When off, the call path below is
     # unchanged from before this feature: no capture wrapper, no retry.
     spiral_on = cfg is not None and cfg.spiral_recovery
+    recovered = False
 
     # Wrap the single LLM call in 429-backoff so that LiteLLM's
     # `max_parallel_requests` throttle on the review backend
@@ -152,6 +153,7 @@ async def quick_review_call(
                         # Recovery itself spiralled/failed — fall back to
                         # today's soft-fail (no regression).
                         return "", f"agent run failed: {exc}"
+                    recovered = True
         except Exception as exc:  # noqa: BLE001
             return "", f"agent run failed: {exc}"
 
@@ -185,6 +187,7 @@ async def quick_review_call(
     # default). Defensive str() in case a future framework version
     # ever returns something else under the same configuration.
     body = result.output if isinstance(result.output, str) else str(result.output)
+    budget.mark_if_unfinished(result, recovered=recovered)
     return body, None
 
 

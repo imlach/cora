@@ -90,13 +90,21 @@ class Budget:
     # A model run ended at the completion ceiling, or its text was salvaged:
     # the posted review may miss findings. Read by incremental re-review.
     output_incomplete: bool = False
-    # Why the posted review was written before the loop finished, else None.
-    # Such a review never approves (`review/_cut_short.py`).
+    # Why the run behind the posted body did not finish, else None. The one
+    # signal `review/_cut_short.py` and the tier handoff act on.
     cut_short: str | None = None
 
     def mark_cut_short(self, cause: str) -> None:
         self.cut_short = cause
         self.output_incomplete = True
+
+    def mark_if_unfinished(self, run, *, recovered: bool = False) -> None:
+        """For a body `run` returned: it did not finish if it took a
+        conclude-now recovery turn, or its answer hit the output limit."""
+        if recovered:
+            self.mark_cut_short("reasoning_spiral")
+        elif _hit_output_limit(run):
+            self.mark_cut_short("output_limit")
 
     @classmethod
     def from_config(cls, cfg) -> Budget:
@@ -221,6 +229,30 @@ class PydanticAIUsageAdapter:
         self.total_tokens = usage_tokens(pa_usage, "total_tokens")
 
 
+def _hit_output_limit(run) -> bool:
+    """True if `run`'s last model response ended at the completion ceiling."""
+    try:
+        from cora.core.spiral import _last_model_response
+
+        last = _last_model_response(run.all_messages())
+    except Exception:  # noqa: BLE001 — a run that never produced messages
+        return False
+    return str(getattr(last, "finish_reason", None) or "").lower() == "length"
+
+
+async def run_counted(agent, budget: Budget, prompt, **kwargs):
+    """`agent.run` for the runs outside the main loop, counting what a
+    failed or capped one spent. The caller accounts a successful one."""
+    from pydantic_ai.usage import RunUsage
+
+    usage = RunUsage()
+    try:
+        return await agent.run(prompt, usage=usage, **kwargs)
+    except Exception:
+        budget.add_usage(PydanticAIUsageAdapter(usage))
+        raise
+
+
 def account_run_usage(budget: Budget, run, *, log, fallback: str) -> None:
     """Fold one agent run's tokens + backend attribution into `budget`.
 
@@ -248,14 +280,8 @@ def account_run_usage(budget: Budget, run, *, log, fallback: str) -> None:
         budget.add_usage(PydanticAIUsageAdapter(resolve_run_usage(run)))
     except Exception as exc:  # noqa: BLE001 — accounting must not break a review
         log(f"pydantic-ai usage adapter failed: {exc}")
-    try:
-        from cora.core.spiral import _last_model_response
-
-        last = _last_model_response(run.all_messages())
-        if str(getattr(last, "finish_reason", None) or "").lower() == "length":
-            budget.output_incomplete = True
-    except Exception:  # noqa: BLE001 — a run that never produced messages
-        pass
+    if _hit_output_limit(run):
+        budget.output_incomplete = True
     try:
         from cora.core.litellm_capture import (
             drain_captured_headers,

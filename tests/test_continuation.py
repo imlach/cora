@@ -176,6 +176,9 @@ def test_continue_on_t1_returns_loaded_tool_palette_on_success():
         def add_tool_call(self, _name):
             pass
 
+        def mark_if_unfinished(self, _run):
+            pass
+
     async def _fake_probe(_url, _hdrs, _name, _log):
         return True
 
@@ -290,6 +293,9 @@ def test_continue_on_t1_respects_max_iterations_override():
         def add_tool_call(self, _name):
             pass
 
+        def mark_if_unfinished(self, _run):
+            pass
+
     async def _fake_probe(_url, _hdrs, _name, _log):
         return True
 
@@ -399,6 +405,9 @@ def test_continue_on_t1_fresh_start_uses_initial_prompt():
             pass
 
         def add_tool_call(self, _name):
+            pass
+
+        def mark_if_unfinished(self, _run):
             pass
 
     async def _fake_probe(_url, _hdrs, _name, _log):
@@ -511,6 +520,9 @@ def test_continue_on_t1_resume_still_uses_continuation_prompt():
             pass
 
         def add_tool_call(self, _name):
+            pass
+
+        def mark_if_unfinished(self, _run):
             pass
 
     async def _fake_probe(_url, _hdrs, _name, _log):
@@ -716,6 +728,9 @@ def test_continue_on_t1_reconciles_unprocessed_tool_calls_in_resume_path():
             pass
 
         def add_tool_call(self, _name):
+            pass
+
+        def mark_if_unfinished(self, _run):
             pass
 
     async def _fake_probe(_url, _hdrs, _name, _log):

@@ -445,7 +445,11 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
     # Parse the T0 verdict up front so the blocker / low_confidence
     # triggers see it; the final parse for the posted comment happens
     # later on whichever tier's body wins.
-    from cora.core.leak import parse_verdict_from_body
+    from cora.core.leak import (
+        detect_blocker,
+        parse_verdict_from_body,
+        strip_reasoning,
+    )
 
     _t0_interim = ReviewResult(
         verdict=parse_verdict_from_body(
@@ -568,12 +572,20 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
             t0_served=_t0_served,
             t1_served=budget.resolved_model,
         )
-        # A finished blocker review is not replaced by a cut-short one.
+        # A cut-short review does not replace a T0 blocker. Both vocabularies,
+        # because the posted verdict is parsed with the default one.
+        t0_review = strip_reasoning(_t0_interim.body)[0]
         keep_t0 = bool(
             outcome.body
             and budget.cut_short
-            and not t0_cut_short
-            and _t0_interim.verdict == cfg.verdict_words[2]
+            and (
+                detect_blocker(t0_review)
+                or detect_blocker(
+                    t0_review,
+                    glyphs=cfg.verdict_glyphs,
+                    words=cfg.verdict_words,
+                )
+            )
         )
         if keep_t0:
             _gha_log("T1 was cut short; keeping T0's blocker review")
@@ -717,8 +729,6 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
         )
     # Otherwise (success, or max_iterations / wall_time /
     # budget_exhausted) fall through to the shared finalize path.
-    # Read before the second opinion, which shares the budget.
-    run.cut_short = budget.cut_short
     return None
 
 

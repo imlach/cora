@@ -37,7 +37,11 @@ if TYPE_CHECKING:
     from cora.providers.git import GitProvider
 
 from cora.core import config as _c
-from cora.core.budget import PydanticAIUsageAdapter, account_run_usage
+from cora.core.budget import (
+    PydanticAIUsageAdapter,
+    account_run_usage,
+    run_counted,
+)
 from cora.core.deep_review import (
     _WALL_TIME_WAIT_FOR_GRACE_S,
     _loaded_tool_names,
@@ -208,19 +212,21 @@ async def _elicit_final_answer(
     messages: list,
     deps,
     model_settings,
+    budget,
+    fallback: str,
     pr_number: str,
     log: Callable[[str], None],
     phase: str = "T1",
     deadline_monotonic: float | None = None,
-) -> tuple[str, list]:
+) -> str:
     """Convert a cut-off trajectory into a verdict with a tool-free turn.
 
-    Returns `(body, runs)` — `body` is "" when nothing usable came out, so the
-    caller keeps its existing reason. Every attempt that returned comes back
-    in `runs` so the caller can account its tokens.
+    Returns the body, "" when nothing usable came out, so the caller keeps
+    its existing reason. Every attempt's tokens are counted into `budget`.
 
     A turn can spend its whole completion budget reasoning. It is then tried
-    once more at `conclusion_retry_reasoning_effort`.
+    once more at `conclusion_retry_reasoning_effort`, where "none" also turns
+    a configured `enable_thinking` off.
 
     Must be called inside the open `async with agent:` context: the
     framework still lists the MCP toolsets to build the request even when
@@ -235,15 +241,18 @@ async def _elicit_final_answer(
 
     history = _reconcile_unprocessed_tool_calls(messages, log=log)
     cfg = getattr(deps, "cfg", None)
-    efforts = [getattr(cfg, "conclusion_reasoning_effort", None)]
+    base_extra = dict((model_settings or {}).get("extra_body") or {})
+    efforts = [
+        getattr(cfg, "conclusion_reasoning_effort", None)
+        or base_extra.get("reasoning_effort")
+    ]
     retry_effort = getattr(cfg, "conclusion_retry_reasoning_effort", None)
-    if retry_effort:
+    if retry_effort and retry_effort != efforts[0]:
         efforts.append(retry_effort)
     event = (
         f"agent_review iter pr_number={pr_number} phase={phase} "
         "event=final_answer_elicitation"
     )
-    runs: list = []
     for attempt, effort in enumerate(efforts, start=1):
         if (
             deadline_monotonic is not None
@@ -252,12 +261,19 @@ async def _elicit_final_answer(
             log(f"{event} outcome=skipped reason=deadline_passed")
             break
         settings = dict(model_settings or {})
+        extra = dict(base_extra)
         if effort:
-            settings["extra_body"] = {
-                **settings.get("extra_body", {}), "reasoning_effort": effort,
+            extra["reasoning_effort"] = effort
+        if effort == "none" and "chat_template_kwargs" in extra:
+            extra["chat_template_kwargs"] = {
+                **extra["chat_template_kwargs"], "enable_thinking": False,
             }
+        if extra:
+            settings["extra_body"] = extra
         try:
-            run = await agent.run(
+            run = await run_counted(
+                agent,
+                budget,
                 FINAL_ANSWER_ELICITATION_PROMPT,
                 message_history=history,
                 deps=deps,
@@ -272,16 +288,16 @@ async def _elicit_final_answer(
             if _spiral.is_completion_ceiling_exception(exc):
                 continue
             break
-        runs.append(run)
+        account_run_usage(budget, run, log=log, fallback=fallback)
         body = run.output if isinstance(run.output, str) else str(run.output)
         if body.strip():
             log(
                 f"{event} outcome=recovered attempt={attempt} "
                 f"body_chars={len(body)}"
             )
-            return body, runs
+            return body
         log(f"{event} outcome=empty attempt={attempt}")
-    return "", runs
+    return ""
 
 
 async def continue_on_t1(
@@ -797,7 +813,9 @@ async def continue_on_t1(
 
                     with capture_run_messages() as redraw_history:
                         try:
-                            redraw = await agent.run(
+                            redraw = await run_counted(
+                                agent,
+                                budget,
                                 # Pure re-send unless an aborted stream left
                                 # visible text — then resume from it.
                                 (
@@ -903,7 +921,7 @@ async def continue_on_t1(
                     # outer handler and lose the reason.
                     grounding_failed = True
                 else:
-                    elicited_body, elicit_runs = await _elicit_final_answer(
+                    elicited_body = await _elicit_final_answer(
                         agent,
                         messages=history,
                         deps=deps,
@@ -926,17 +944,12 @@ async def continue_on_t1(
                             # `required_initial_tool_call` callable.
                             tool_choice="none",
                         ),
+                        budget=budget,
+                        fallback=f"unknown (T1 on {t1_model_alias}, no header or body model)",
                         pr_number=pr_number,
                         log=gha_log,
                         deadline_monotonic=loop_deadline_monotonic,
                     )
-                    for elicit_run in elicit_runs:
-                        account_run_usage(
-                            budget,
-                            elicit_run,
-                            log=gha_log,
-                            fallback=f"unknown (T1 on {t1_model_alias}, no header or body model)",
-                        )
     except Exception as exc:  # noqa: BLE001
         # See deep_review.py for the rationale — preserve an inner
         # wall-hit reason if one was already set; only treat outer
@@ -1001,6 +1014,7 @@ async def continue_on_t1(
         messages, gha_log=gha_log, pr_number=pr_number, phase="T1"
     ):
         return "", "required-tool-unhonored", tools_available
+    budget.mark_if_unfinished(result)
     return body, None, tools_available
 
 

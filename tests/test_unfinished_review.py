@@ -2,8 +2,9 @@
 
 Runs a real Pydantic-AI agent against a scripted `FunctionModel`, so the
 iteration cap, the completion-ceiling raise and the message history are the
-framework's own. The orchestration side (escalation, the cannot-approve
-gate) is in `test_run_review.py`.
+framework's own. Also whole reviews over that model, for what an unfinished
+run may not do: approve, propose a patch or replace a finished T0 blocker.
+The stubbed-tier orchestration cases are in `test_run_review.py`.
 """
 
 from __future__ import annotations
@@ -14,6 +15,9 @@ import pytest
 
 from cora.config import ReviewerConfig
 from cora.core.budget import Budget
+from cora.providers.retrieval import NullRetrievalProvider
+from cora.review import run_review
+from test_run_review import RecordingReporter, _cfg, _patch_common, _patch_directive
 
 pytest.importorskip("pydantic_ai")
 
@@ -36,12 +40,20 @@ def _tool_call(n: int) -> ModelResponse:
     )
 
 
-def _spiral() -> ModelResponse:
-    return ModelResponse(parts=[ThinkingPart("hmm")], finish_reason="length")
+def _spiral(output_tokens: int = 0) -> ModelResponse:
+    return ModelResponse(
+        parts=[ThinkingPart("hmm")],
+        finish_reason="length",
+        usage=RequestUsage(output_tokens=output_tokens),
+    )
 
 
-def _text() -> ModelResponse:
-    return ModelResponse(parts=[TextPart(VERDICT)])
+def _text(text: str = VERDICT, finish_reason: str = "stop") -> ModelResponse:
+    return ModelResponse(parts=[TextPart(text)], finish_reason=finish_reason)
+
+
+def _replies(*responses):
+    return lambda turn, _verdict_turn: responses[turn - 1]
 
 
 class _Script:
@@ -61,6 +73,7 @@ class _Script:
         call = {
             "verdict_turn": settings.get("tool_choice") == "none",
             "effort": (settings.get("extra_body") or {}).get("reasoning_effort"),
+            "template": (settings.get("extra_body") or {}).get("chat_template_kwargs"),
             "tool_returns": sum(p.part_kind == "tool-return" for p in parts),
             "thinking": sum(p.part_kind == "thinking" for p in parts),
         }
@@ -305,3 +318,234 @@ def test_tokens_of_an_empty_verdict_attempt_are_still_counted(script):
 
     assert [c["verdict_turn"] for c in model.calls] == [False, False, True, True]
     assert budget.output_used >= 5000
+
+
+# ── a review that did not finish ─────────────────────────────────────
+
+
+def _review(monkeypatch, **cfg):
+    _patch_common(monkeypatch)
+    reporter = RecordingReporter()
+    cfg = {"mcp_url": "", "max_tool_iterations": 3, **cfg}
+    result = run_review(
+        _cfg(**cfg),
+        reporter=reporter,
+        retrieval=NullRetrievalProvider(),
+        git=_Git(),
+    )
+    return result, reporter
+
+
+def _truncated(verdict: str = "🟢 looks good") -> ModelResponse:
+    return _text(
+        f"{verdict}\n\nChecked one file, next\n\n{_patch_directive()}\n", "length"
+    )
+
+
+@pytest.mark.parametrize(
+    ("cfg", "responses", "cause"),
+    [
+        ({}, lambda: [_truncated()], "output_limit"),
+        ({}, lambda: [_truncated("🟡 minor")], "output_limit"),
+        ({}, lambda: [_spiral(), _truncated()], "output_limit"),
+        (
+            {"spiral_recovery": True},
+            lambda: [_spiral(), _spiral(), _text()],
+            "reasoning_spiral",
+        ),
+        (
+            {"spiral_degrade_thinking": True},
+            lambda: [_spiral(), _spiral(), _text()],
+            "reasoning_spiral",
+        ),
+        ({"max_tool_iterations": 0}, lambda: [_truncated()], "output_limit"),
+        (
+            {"max_tool_iterations": 0, "spiral_recovery": True},
+            lambda: [_spiral(), _text()],
+            "reasoning_spiral",
+        ),
+    ],
+    ids=[
+        "main-loop",
+        "main-loop-minor",
+        "redraw",
+        "spiral-recovery",
+        "degraded-thinking",
+        "quick",
+        "quick-recovery",
+    ],
+)
+def test_unfinished_run_cannot_approve_or_patch(
+    script, monkeypatch, cfg, responses, cause
+):
+    script(_replies(*responses()))
+
+    result, reporter = _review(
+        monkeypatch, propose_patch_dispatch=True, patch_escalation=False, **cfg
+    )
+
+    assert (result.cut_short, result.conclusion) == (cause, "failure")
+    assert result.verdict is None
+    assert "Review cut short" in result.body
+    assert "looks good" not in result.body
+    assert "propose_patch" not in result.body
+    assert reporter.dispatches == []
+
+
+def test_truncated_prose_rescued_by_the_leak_retry_cannot_approve(script, monkeypatch):
+    script(_replies(_spiral(), _text("I checked config.py, next auth", "length")))
+
+    async def leak_retry(**_kw):
+        return "🟢 looks good\n\nconfig.py is fine.", None
+
+    monkeypatch.setattr("cora.review._output.quick_review_retry_for_format", leak_retry)
+    result, _reporter = _review(monkeypatch)
+
+    assert (result.verdict, result.conclusion) == (None, "failure")
+
+
+def test_redraw_that_finishes_still_approves(script, monkeypatch):
+    script(_replies(_spiral(), _text()))
+
+    result, _reporter = _review(monkeypatch)
+
+    assert (result.cut_short, result.conclusion) == (None, "success")
+
+
+def test_truncated_t1_redraw_does_not_replace_a_finished_blocker(script, monkeypatch):
+    blocker = "🔴 needs changes\n\n- 🚨 **Blocker:** broken."
+    script(_replies(_text(blocker), _spiral(), _truncated()))
+
+    result, _reporter = _review(
+        monkeypatch,
+        t1_continuation=True,
+        escalation_triggers=frozenset({"blocker"}),
+    )
+
+    assert (result.verdict, result.cut_short) == ("needs changes", None)
+    assert "broken" in result.body
+
+
+@pytest.mark.parametrize(
+    ("t1_responses", "cause"),
+    [
+        (lambda: [_truncated()], "output_limit"),
+        (
+            lambda: [_text("Half a review, next", "length"), _spiral()],
+            "reasoning_spiral",
+        ),
+    ],
+    ids=["truncated", "salvaged"],
+)
+def test_unfinished_t1_body_reports_no_t1_success(
+    script, monkeypatch, t1_responses, cause
+):
+    script(_replies(_tool_call(1), *t1_responses()))
+
+    async def leak_retry(**_kw):  # salvaged text has no verdict line
+        return "🟢 looks good\n\nHalf a review.", None
+
+    monkeypatch.setattr("cora.review._output.quick_review_retry_for_format", leak_retry)
+    result, _reporter = _review(
+        monkeypatch, max_tool_iterations=1, t1_continuation=True
+    )
+
+    assert len(result.tiers_run) == 2
+    assert (result.cut_short, result.terminated_reason) == (cause, cause)
+    assert result.conclusion == "failure"
+
+
+# ── tokens and limits of the fallback runs ───────────────────────────
+
+
+def test_tokens_of_a_spiralled_verdict_attempt_are_counted(script):
+    def reply(turn, verdict_turn):
+        if not verdict_turn:
+            return _tool_call(turn)
+        return _spiral(output_tokens=8000) if turn == 3 else _text()
+
+    script(reply)
+    budget = _budget()
+
+    body, *_ = _t0(budget, max_iterations=2, force_verdict_on=CAP)
+
+    assert body == VERDICT
+    assert budget.output_used >= 8000
+
+
+@pytest.mark.parametrize("run", [_t0, _t1], ids=["t0", "t1"])
+def test_tokens_of_a_capped_redraw_are_counted(script, run):
+    def reply(turn, _verdict_turn):
+        if turn == 1:
+            return _spiral()
+        response = _tool_call(turn)
+        response.usage = RequestUsage(output_tokens=2000)
+        return response
+
+    script(reply)
+    budget = _budget()
+
+    _body, reason, *_ = run(budget)
+
+    assert reason == "max_iterations"
+    assert budget.output_used >= 4000
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [{"spiral_recovery": True}, {"spiral_degrade_thinking": True}],
+    ids=["recovery", "degraded"],
+)
+def test_tokens_of_failed_redraw_and_recovery_are_counted(script, cfg):
+    script(_replies(_spiral(500), _spiral(700), _spiral(900)))
+    budget = _budget()
+
+    _t0(budget, cfg=ReviewerConfig(**cfg))
+
+    assert budget.output_used == 2100
+
+
+def test_spiral_recovery_gets_one_request(script):
+    model = script(_replies(_spiral(), _spiral(), _tool_call(3)))
+
+    _body, reason, *_ = _t0(_budget(), cfg=ReviewerConfig(spiral_recovery=True))
+
+    assert reason.startswith("agent-loop-errored: spiral-recovery-failed")
+    assert len(model.calls) == 3
+
+
+def test_reasoning_off_retry_turns_thinking_off(script):
+    def reply(turn, verdict_turn):
+        if not verdict_turn:
+            return _tool_call(turn)
+        return _spiral() if turn == 3 else _text()
+
+    model = script(reply)
+
+    _t0(
+        _budget(),
+        max_iterations=2,
+        force_verdict_on=CAP,
+        cfg=ReviewerConfig(enable_thinking=True),
+    )
+
+    assert [(c["effort"], c["template"]) for c in model.calls[2:]] == [
+        (None, {"enable_thinking": True}),
+        ("none", {"enable_thinking": False}),
+    ]
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [{"conclusion_reasoning_effort": "none"}, {"t0_reasoning_effort": "none"}],
+    ids=["conclusion", "tier"],
+)
+def test_reasoning_off_is_not_sent_twice(script, cfg):
+    def reply(turn, verdict_turn):
+        return _spiral() if verdict_turn else _tool_call(turn)
+
+    model = script(reply)
+
+    _t0(_budget(), max_iterations=2, force_verdict_on=CAP, cfg=ReviewerConfig(**cfg))
+
+    assert [c["effort"] for c in model.calls if c["verdict_turn"]] == ["none"]

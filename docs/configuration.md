@@ -47,23 +47,28 @@ for the Anthropic/Bedrock topology.
 | `AGENT_REVIEW_STREAM_DETECTION` | `true` consumes tier model calls as delta streams, so a stalled wire and a thinking model can be told apart while the call is in flight. Default off |
 | `AGENT_REVIEW_STALL_TIMEOUT_S` | Inter-delta silence that counts as a stall (default 30). Streaming only |
 | `AGENT_REVIEW_THINKING_BUDGET_TOKENS` | Reasoning deltas one turn may stream before it must commit to text or a tool call (default 16000). Streaming only |
-| `AGENT_REVIEW_SPIRAL_DEGRADE_THINKING` | `true` allows ONE bounded write-up turn with reasoning disabled after a payload has spiralled twice. Off by default — it costs review quality, so it is an explicit operator choice |
+| `AGENT_REVIEW_SPIRAL_DEGRADE_THINKING` | `true` allows ONE bounded write-up turn with reasoning disabled after a payload has spiralled twice. Off by default — it costs review quality, so it is an explicit operator choice. The review it writes is cut short |
 | `CORA_CONCLUSION_REASONING_EFFORT` | `reasoning_effort` for the tool-free verdict turn. Unset keeps the tier's effort |
 | `CORA_CONCLUSION_RETRY_REASONING_EFFORT` | Effort for the one retry when that turn spends its whole output budget reasoning (default `none`, which turns reasoning off where the backend supports it) |
 | `AGENT_REVIEW_SESSION_HEADER` | Opaque per-review value sent as `x-review-session` on every model call. The client half of gateway session affinity: a gateway that hashes on it keeps one review's turns on one replica, so the prefix cache the early turns warmed still serves the later ones. Unset sends no header |
 
 ## Cut-short Reviews
 
-A deep review can run out of turns, or the model's reasoning can fail to
-finish. When no later tier will pick it up, cora spends one more turn with no
-tools and writes the review from the evidence gathered.
+A review is cut short when the run behind it did not finish:
+
+- a deep review ran out of turns or the model's reasoning did not finish, and no
+  later tier picks it up. cora then spends one more turn with no tools and writes
+  the review from the evidence gathered.
+- a spiral recovery or degraded-thinking turn wrote it.
+- the answer hit the output limit, in quick or deep mode.
 
 Such a review is marked "Review cut short" and never approves. A blocker
-verdict stays; any other verdict is removed, and no patch is proposed. The
-check concludes `failure` and
-`ReviewResult.cut_short` names the cause. A forced verdict also reports
-`max_iterations` or `reasoning_spiral` as `terminated_reason`, so a wrapper
-that retries on it should include both.
+verdict stays; any other verdict is removed, and no patch is proposed. A later
+tier's cut-short review does not replace an earlier blocker. The check
+concludes `failure` and `ReviewResult.cut_short` names the cause:
+`max_iterations`, `reasoning_spiral` or `output_limit`. A forced verdict and a
+cut-short T1 review also report the cause as `terminated_reason`; a wrapper
+that retries on it should include all three.
 
 ## Incremental Re-review
 

@@ -37,6 +37,7 @@ from cora.core.budget import (
     PydanticAIUsageAdapter,
     account_run_usage,
     resolve_run_usage,
+    run_counted,
 )
 
 if TYPE_CHECKING:
@@ -704,6 +705,8 @@ async def deep_review_call(
     stream_on = cfg is not None and cfg.stream_detection
 
     result = None
+    # Set when a conclude-now turn wrote the body instead of the loop.
+    concluded_by_recovery = False
     # The live run handle, hoisted so every exit — clean, cap-trip,
     # wall-time, errored — can account the tokens it burned. Stays None
     # if the agent context never opened. See `account_run_usage`.
@@ -1015,7 +1018,9 @@ async def deep_review_call(
 
                     with capture_run_messages() as redraw_history:
                         try:
-                            redraw = await agent.run(
+                            redraw = await run_counted(
+                                agent,
+                                budget,
                                 # A pure re-send unless an aborted stream
                                 # left visible text — then resume from it
                                 # rather than throwing the work away.
@@ -1089,7 +1094,9 @@ async def deep_review_call(
                                 and cfg.spiral_degrade_thinking
                             ):
                                 try:
-                                    degraded = await agent.run(
+                                    degraded = await run_counted(
+                                        agent,
+                                        budget,
                                         _spiral.build_recovery_leadin(
                                             _spiral.extract_partial_reasoning(
                                                 messages,
@@ -1126,6 +1133,7 @@ async def deep_review_call(
                                     )
                                 else:
                                     result = degraded
+                                    concluded_by_recovery = True
                                     _account(degraded)
                                     try:
                                         messages = list(degraded.all_messages())
@@ -1218,7 +1226,9 @@ async def deep_review_call(
         )
         try:
             async with agent:
-                recovery = await agent.run(
+                recovery = await run_counted(
+                    agent,
+                    budget,
                     leadin,
                     message_history=spiral_messages,
                     deps=deps,
@@ -1237,8 +1247,10 @@ async def deep_review_call(
                             ),
                         ),
                     ),
+                    usage_limits=UsageLimits(request_limit=1),
                 )
             result = recovery
+            concluded_by_recovery = True
             _account(recovery)
             try:
                 messages = list(recovery.all_messages())
@@ -1293,13 +1305,13 @@ async def deep_review_call(
         history = (
             _spiral.committed_prefix(messages) if spiral_failure else messages
         )
-        body, elicit_runs = "", []
+        body = ""
         if not contract_armed or initial_tool_contract_satisfied(
             history, gha_log=gha_log, pr_number=pr_number, phase="T0"
         ):
             try:
                 async with agent:
-                    body, elicit_runs = await _elicit_final_answer(
+                    body = await _elicit_final_answer(
                         agent,
                         messages=history,
                         deps=deps,
@@ -1319,6 +1331,8 @@ async def deep_review_call(
                                 ),
                             ),
                         ),
+                        budget=budget,
+                        fallback="unknown (no header or body model)",
                         pr_number=pr_number,
                         log=gha_log,
                         phase="T0",
@@ -1326,8 +1340,6 @@ async def deep_review_call(
                     )
             except Exception as exc:  # noqa: BLE001 — keep the loop's reason
                 gha_log(f"deep mode forced verdict failed: {exc!r}")
-        for elicit_run in elicit_runs:
-            _account(elicit_run)
         if body:
             budget.mark_cut_short(cut_cause)
             return body, cut_cause, tools_available, messages
@@ -1358,6 +1370,7 @@ async def deep_review_call(
         messages, gha_log=gha_log, pr_number=pr_number, phase="T0"
     ):
         return "", "required-tool-unhonored", tools_available, messages
+    budget.mark_if_unfinished(result, recovered=concluded_by_recovery)
     return body, None, tools_available, messages
 
 

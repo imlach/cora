@@ -9,18 +9,21 @@ versions (e.g. `0.0.0.dev60+g257737d`).
 ## [Unreleased]
 
 ### Fixed
-- **BREAKING CHANGE:** A review cut short by the iteration cap or by reasoning
-  that did not finish can no longer approve. It concludes `failure`, keeps only
-  a blocker verdict, proposes no patch and says it was cut short.
-  `ReviewResult` gains `cut_short`. A forced verdict reports
-  `max_iterations` or `reasoning_spiral` as its `terminated_reason`, including
-  where an elicited T1 verdict previously reported a `t1-*` success.
+- **BREAKING CHANGE:** A review that did not finish can no longer approve: one
+  written after the iteration cap or a reasoning spiral, produced by spiral
+  recovery or degraded thinking, or cut off at the output limit. It concludes
+  `failure`, keeps only a blocker verdict, proposes no patch and says it was cut
+  short. `ReviewResult` gains `cut_short`. A forced verdict and a cut-short T1
+  review report the cause as `terminated_reason` instead of a `t1-*` success.
 - Deep reviews that ended with no verdict now get one tool-free verdict turn
   when no later tier follows. A turn that spends its output budget reasoning is
   retried once at `CORA_CONCLUSION_RETRY_REASONING_EFFORT` (default `none`).
 - A re-draw that reaches the iteration cap is treated as a cap hit and keeps
   its tool results, instead of counting as a failed re-draw.
 - A failed spiral recovery now escalates to T1, as an exhausted re-draw does.
+  Recovery gets one model request.
+- Tokens spent by a failed or capped re-draw, recovery or verdict turn are
+  counted.
 - **BREAKING CHANGE:** Local `git_show` requires a plain Git ref or commit SHA
   for file and metadata lookups. Omitting `ref` still selects `HEAD`.
 - The single formatting retry now uses configured terminal reasoning effort,

@@ -157,7 +157,7 @@ def test_quick_recovery_returns_recovered_body(monkeypatch):
         def __init__(self):
             self.calls = 0
 
-        async def run(self, prompt, *, deps, model_settings, message_history=None):
+        async def run(self, prompt, *, deps, model_settings, message_history=None, **_):
             self.calls += 1
             if self.calls == 1:
                 # Simulate the spiral: seed the active capture list with a
@@ -238,7 +238,7 @@ def test_quick_flag_off_no_recovery_attempt(monkeypatch):
         def __init__(self):
             self.calls = 0
 
-        async def run(self, prompt, *, deps, model_settings, message_history=None):
+        async def run(self, prompt, *, deps, model_settings, message_history=None, **_):
             self.calls += 1
             raise UnexpectedModelBehavior(
                 "Model token limit (32000) exceeded before any response"
@@ -300,7 +300,7 @@ def test_quick_recovery_also_spirals_soft_fails(monkeypatch):
         def __init__(self):
             self.calls = 0
 
-        async def run(self, prompt, *, deps, model_settings, message_history=None):
+        async def run(self, prompt, *, deps, model_settings, message_history=None, **_):
             self.calls += 1
             if self.calls == 1:
                 _ACTIVE_CAPTURE["msgs"].extend(
@@ -378,7 +378,7 @@ def _make_deep_fake_agent(*, recovery_result, recovery_capture, spiral_messages)
             self.iter_calls += 1
             yield FakeRun()
 
-        async def run(self, prompt, *, deps, model_settings, message_history=None):
+        async def run(self, prompt, *, deps, model_settings, message_history=None, **_):
             self.run_calls += 1
             recovery_capture["prompt"] = prompt
             recovery_capture["history"] = message_history

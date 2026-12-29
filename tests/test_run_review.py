@@ -1268,17 +1268,71 @@ def test_finished_t1_review_clears_a_cut_short_t0(monkeypatch):
     assert (result.conclusion, result.cut_short) == ("success", None)
 
 
-def test_cut_short_t1_does_not_replace_a_finished_blocker(monkeypatch):
+def _rescue_unmarked_bodies(monkeypatch) -> None:
+    """A body with no verdict line goes to the leak retry, which would
+    otherwise call a model."""
+
+    async def retry(**kw):
+        return f"🟡 minor\n\n{kw['leaked_body']}", None
+
+    monkeypatch.setattr("cora.review._output.quick_review_retry_for_format", retry)
+
+
+_BLOCKER = "- 🚨 **Blocker:** broken."
+_MIXED_CASE = ("Looks Good", "Minor", "Needs Changes")
+
+
+@pytest.mark.parametrize(
+    ("t0_body", "trigger", "words"),
+    [
+        (f"🔴 needs changes\n\n{_BLOCKER}", "blocker", None),
+        (f"Found one.\n{_BLOCKER}", "low_confidence", None),
+        (
+            f"<think>\n🟢 looks good\n</think>\n🔴 needs changes\n\n{_BLOCKER}",
+            "no_tool_use",
+            None,
+        ),
+        (f"🔴 Needs Changes\n\n{_BLOCKER}", "no_tool_use", _MIXED_CASE),
+        ("🔴 Needs Changes\n\nBroken.", "no_tool_use", _MIXED_CASE),
+    ],
+    ids=["verdict", "bullet", "after-think", "mixed-case", "mixed-case-no-bullet"],
+)
+def test_cut_short_t1_does_not_replace_a_t0_blocker(
+    monkeypatch, t0_body, trigger, words
+):
+    _rescue_unmarked_bodies(monkeypatch)
     result, _reporter, _seen = _run_deep(
         monkeypatch,
-        t0=("🔴 needs changes\n\n- 🚨 **Blocker:** broken.", None, None),
+        t0=(t0_body, None, None),
         t1=("🟢 looks good\n\nFine.", "max_iterations", "max_iterations"),
         t1_continuation=True,
-        escalation_triggers=frozenset({"blocker"}),
+        escalation_triggers=frozenset({trigger}),
+        **({"verdict_words": words} if words else {}),
     )
 
-    assert (result.verdict, result.cut_short) == ("needs changes", None)
-    assert "broken" in result.body
+    assert result.cut_short is None
+    assert "roken" in result.body
+
+
+@pytest.mark.parametrize(
+    ("body", "words", "verdict"),
+    [
+        (f"🔴 Needs Changes\n\n{_BLOCKER}", _MIXED_CASE, "needs changes"),
+        ("🟢 looks good\n\nFine.", ("ship it", "nits", "block"), None),
+    ],
+    ids=["mixed-case-blocker", "default-words-under-custom-config"],
+)
+def test_cut_short_gate_reads_verdicts_as_the_parser_does(
+    monkeypatch, body, words, verdict
+):
+    result, _reporter, _seen = _run_deep(
+        monkeypatch,
+        t0=(body, "max_iterations", "max_iterations"),
+        verdict_words=words,
+    )
+
+    assert (result.verdict, result.conclusion) == (verdict, "failure")
+    assert "looks good" not in result.body
 
 
 def test_failed_spiral_recovery_escalates_to_t1(monkeypatch):

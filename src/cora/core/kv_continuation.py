@@ -202,7 +202,11 @@ class KvContinuationConnector(EscalationConnector):
             return EscalationOutcome(
                 body=t1_body,
                 # A body cut short keeps its cause instead.
-                terminated_reason=t1_terminated or _T1_SUCCESS_REASON[tag],
+                terminated_reason=(
+                    t1_terminated
+                    or getattr(x["budget"], "cut_short", None)
+                    or _T1_SUCCESS_REASON[tag]
+                ),
                 tools=t1_tools,
                 tier_ran=t1_model,
             )
