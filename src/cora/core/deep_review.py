@@ -1293,13 +1293,13 @@ async def deep_review_call(
         history = (
             _spiral.committed_prefix(messages) if spiral_failure else messages
         )
-        body, elicit_run = "", None
+        body, elicit_runs = "", []
         if not contract_armed or initial_tool_contract_satisfied(
             history, gha_log=gha_log, pr_number=pr_number, phase="T0"
         ):
             try:
                 async with agent:
-                    body, elicit_run = await _elicit_final_answer(
+                    body, elicit_runs = await _elicit_final_answer(
                         agent,
                         messages=history,
                         deps=deps,
@@ -1326,7 +1326,7 @@ async def deep_review_call(
                     )
             except Exception as exc:  # noqa: BLE001 — keep the loop's reason
                 gha_log(f"deep mode forced verdict failed: {exc!r}")
-        if elicit_run is not None:
+        for elicit_run in elicit_runs:
             _account(elicit_run)
         if body:
             budget.mark_cut_short(cut_cause)

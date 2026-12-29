@@ -212,12 +212,12 @@ async def _elicit_final_answer(
     log: Callable[[str], None],
     phase: str = "T1",
     deadline_monotonic: float | None = None,
-) -> tuple[str, object | None]:
+) -> tuple[str, list]:
     """Convert a cut-off trajectory into a verdict with a tool-free turn.
 
-    Returns `(body, run)` — `body` is "" when nothing usable came out, so the
-    caller keeps its existing reason. The run handle comes back so the caller
-    can account its tokens.
+    Returns `(body, runs)` — `body` is "" when nothing usable came out, so the
+    caller keeps its existing reason. Every attempt that returned comes back
+    in `runs` so the caller can account its tokens.
 
     A turn can spend its whole completion budget reasoning. It is then tried
     once more at `conclusion_retry_reasoning_effort`.
@@ -243,7 +243,7 @@ async def _elicit_final_answer(
         f"agent_review iter pr_number={pr_number} phase={phase} "
         "event=final_answer_elicitation"
     )
-    run = None
+    runs: list = []
     for attempt, effort in enumerate(efforts, start=1):
         if (
             deadline_monotonic is not None
@@ -272,15 +272,16 @@ async def _elicit_final_answer(
             if _spiral.is_completion_ceiling_exception(exc):
                 continue
             break
+        runs.append(run)
         body = run.output if isinstance(run.output, str) else str(run.output)
         if body.strip():
             log(
                 f"{event} outcome=recovered attempt={attempt} "
                 f"body_chars={len(body)}"
             )
-            return body, run
+            return body, runs
         log(f"{event} outcome=empty attempt={attempt}")
-    return "", run
+    return "", runs
 
 
 async def continue_on_t1(
@@ -902,7 +903,7 @@ async def continue_on_t1(
                     # outer handler and lose the reason.
                     grounding_failed = True
                 else:
-                    elicited_body, elicit_run = await _elicit_final_answer(
+                    elicited_body, elicit_runs = await _elicit_final_answer(
                         agent,
                         messages=history,
                         deps=deps,
@@ -929,12 +930,13 @@ async def continue_on_t1(
                         log=gha_log,
                         deadline_monotonic=loop_deadline_monotonic,
                     )
-                    account_run_usage(
-                        budget,
-                        elicit_run,
-                        log=gha_log,
-                        fallback=f"unknown (T1 on {t1_model_alias}, no header or body model)",
-                    )
+                    for elicit_run in elicit_runs:
+                        account_run_usage(
+                            budget,
+                            elicit_run,
+                            log=gha_log,
+                            fallback=f"unknown (T1 on {t1_model_alias}, no header or body model)",
+                        )
     except Exception as exc:  # noqa: BLE001
         # See deep_review.py for the rationale — preserve an inner
         # wall-hit reason if one was already set; only treat outer

@@ -25,6 +25,7 @@ from pydantic_ai.messages import (
     ToolCallPart,
 )
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.usage import RequestUsage
 
 VERDICT = "🟢 looks good\n\nCut short; the tests were not read."
 
@@ -286,3 +287,21 @@ def test_no_verdict_turn_without_the_required_tool_call(script):
 
     assert body == ""
     assert not any(c["verdict_turn"] for c in model.calls)
+
+
+def test_tokens_of_an_empty_verdict_attempt_are_still_counted(script):
+    def reply(turn, verdict_turn):
+        if not verdict_turn:
+            return _tool_call(turn)
+        if turn == 3:
+            return ModelResponse(
+                parts=[TextPart(" ")], usage=RequestUsage(output_tokens=5000)
+            )
+        return _text()
+
+    model = script(reply)
+    budget = _budget()
+    _t0(budget, max_iterations=2, force_verdict_on=CAP)
+
+    assert [c["verdict_turn"] for c in model.calls] == [False, False, True, True]
+    assert budget.output_used >= 5000
