@@ -47,6 +47,9 @@ class _Script:
     """Model that answers per `reply(turn, is_verdict_turn)` and records
     what each request carried."""
 
+    # FunctionModel on the older SDK leg names the model after the callable.
+    __name__ = "script"
+
     def __init__(self, reply):
         self.reply = reply
         self.calls: list[dict] = []
