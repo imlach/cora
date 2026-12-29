@@ -10,11 +10,14 @@ The stubbed-tier orchestration cases are in `test_run_review.py`.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
 from cora.config import ReviewerConfig
 from cora.core.budget import Budget
+from cora.core.patch_escalation import LABEL_DISAGREEMENT, LABEL_SKIPPED
+from cora.escalation import EscalationPolicy, Tier
 from cora.providers.retrieval import NullRetrievalProvider
 from cora.review import run_review
 from test_run_review import RecordingReporter, _cfg, _patch_common, _patch_directive
@@ -559,3 +562,184 @@ def test_reasoning_off_is_not_sent_twice(script, cfg):
     _t0(_budget(), max_iterations=2, force_verdict_on=CAP, cfg=ReviewerConfig(**cfg))
 
     assert [c["effort"] for c in model.calls if c["verdict_turn"]] == ["none"]
+
+
+# ── runs after the primary review ────────────────────────────────────
+
+
+_BLOCKER = "- 🚨 **Blocker:** broken."
+_CLEAN = "🟢 looks good\n\nAll good."
+
+
+def _cut(text: str) -> ModelResponse:
+    return _text(f"{text}\n\n{_patch_directive()}\n", "length")
+
+
+def test_every_directive_in_a_cut_short_review_is_dropped(script, monkeypatch):
+    script(_replies(_cut(f"🟡 minor\n\nTwo fixes.\n\n{_patch_directive()}")))
+
+    result, reporter = _review(
+        monkeypatch, propose_patch_dispatch=True, patch_escalation=False
+    )
+
+    assert "propose_patch" not in result.body
+    assert reporter.dispatches == []
+
+
+@pytest.mark.parametrize("t2", ["🟢 looks good\n\nHalf", "🟡 minor\n\nHalf"])
+def test_unfinished_second_opinion_is_not_adopted(script, monkeypatch, t2):
+    script(_replies(_text(_CLEAN), _cut(t2)))
+
+    result, reporter = _review(
+        monkeypatch,
+        t2_disagreement=True,
+        propose_patch_dispatch=True,
+        patch_escalation=False,
+    )
+
+    assert (result.verdict, result.conclusion) == ("looks good", "success")
+    assert result.body.strip() == _CLEAN
+    assert reporter.dispatches == []
+    # Its state stays its own.
+    assert (result.cut_short, result.budget.cut_short) == (None, None)
+    assert not result.budget.output_incomplete
+
+
+@pytest.mark.parametrize(
+    "t2",
+    [f"🔴 needs changes\n\n{_BLOCKER}", f"🟡 minor\n\n{_BLOCKER}"],
+    ids=["verdict", "bullet"],
+)
+def test_blocker_in_an_unfinished_second_opinion_still_blocks(script, monkeypatch, t2):
+    script(_replies(_text(_CLEAN), _cut(t2)))
+
+    result, reporter = _review(
+        monkeypatch,
+        t2_disagreement=True,
+        propose_patch_dispatch=True,
+        patch_escalation=False,
+    )
+
+    assert (result.verdict, result.conclusion) == ("needs changes", "failure")
+    assert result.body.startswith("🔴 needs changes")
+    assert "did not finish" in result.body
+    assert "All good" in result.body and "broken" in result.body
+    assert "looks good" not in result.body
+    assert "propose_patch" not in result.body
+    assert reporter.dispatches == []
+
+
+@pytest.mark.parametrize(
+    ("t2", "label"),
+    [
+        ("🟢 looks good\n\nHalf", LABEL_SKIPPED),
+        (f"🔴 needs changes\n\n{_BLOCKER}", LABEL_DISAGREEMENT),
+    ],
+    ids=["approval", "blocker"],
+)
+@pytest.mark.parametrize("second_opinion", [True, False], ids=["reused", "verifier"])
+def test_unfinished_second_opinion_cannot_agree_with_a_patch(
+    script, monkeypatch, second_opinion, t2, label
+):
+    script(_replies(_text(f"🟡 minor\n\nA nit.\n\n{_patch_directive()}"), _cut(t2)))
+
+    result, reporter = _review(
+        monkeypatch,
+        t2_disagreement=second_opinion,
+        propose_patch_dispatch=True,
+        patch_escalation=True,
+    )
+
+    assert [name for name, _pr in reporter.labels] == [label]
+    assert len(reporter.dispatches) == 1
+    assert (result.cut_short, result.budget.cut_short) == (None, None)
+
+
+def _rewrite(monkeypatch, content: str, finish_reason: str = "stop") -> None:
+    """Stand in for the client behind the leak retry."""
+
+    async def create(**_kw):
+        choice = SimpleNamespace(
+            message=SimpleNamespace(content=content), finish_reason=finish_reason
+        )
+        response = SimpleNamespace(choices=[choice], usage=None)
+        return SimpleNamespace(parse=lambda: response)
+
+    class _Client:
+        chat = SimpleNamespace(
+            completions=SimpleNamespace(
+                with_raw_response=SimpleNamespace(create=create)
+            )
+        )
+
+        def __init__(self, **_kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return False
+
+    monkeypatch.setattr("openai.AsyncOpenAI", _Client)
+
+
+@pytest.mark.parametrize(
+    ("body", "finish_reason", "expected"),
+    [
+        ("Read a.py, all fine.", "stop", (None, "success")),
+        ("Read a.py, all fine.", "length", ("output_limit", "failure")),
+        (
+            "Read a.py, all fine. " * 320 + "\nauth.py lets anyone in.",
+            "stop",
+            ("partial_rewrite", "failure"),
+        ),
+    ],
+    ids=["short", "cut-rewrite", "long-body"],
+)
+def test_leak_retry_approves_only_a_whole_rewrite_of_a_whole_body(
+    script, monkeypatch, body, finish_reason, expected
+):
+    script(_replies(_text(body)))
+    _rewrite(monkeypatch, _CLEAN, finish_reason)
+
+    result, _reporter = _review(monkeypatch)
+
+    assert (result.cut_short, result.conclusion) == expected
+
+
+def _two_tiers(*triggers: str) -> EscalationPolicy:
+    """A custom ladder, which hands over through `ReprefillConnector`."""
+    return EscalationPolicy(
+        tiers=[Tier("t0", max_iterations=1), Tier("t1", max_iterations=3)],
+        escalate_on=frozenset(triggers),
+    )
+
+
+def test_reprefill_keeps_a_finished_blocker_when_t1_errors(script, monkeypatch):
+    def reply(turn, _verdict_turn):
+        if turn == 1:
+            return _text(f"🔴 needs changes\n\n{_BLOCKER}")
+        raise RuntimeError("backend gone")
+
+    script(reply)
+
+    result, _reporter = _review(monkeypatch, escalation_policy=_two_tiers("blocker"))
+
+    assert (result.verdict, result.conclusion) == ("needs changes", "failure")
+    assert "broken" in result.body
+
+
+def test_reprefill_reports_why_t1_did_not_finish(script, monkeypatch):
+    script(_replies(_tool_call(1), _truncated()))
+
+    result, _reporter = _review(
+        monkeypatch,
+        max_tool_iterations=1,
+        escalation_policy=_two_tiers("wall_hit"),
+    )
+
+    assert (result.cut_short, result.terminated_reason) == (
+        "output_limit",
+        "output_limit",
+    )

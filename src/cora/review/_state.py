@@ -143,9 +143,7 @@ class ReviewRun:
     wall_time_s: float = 0.0
     body_to_post: str = ""
     verdict: str | None = None
-    # Why the posted body was written before the loop finished, else None,
-    # and whether that body is the escalation tier's.
-    cut_short: str | None = None
+    # Whether the posted body is the escalation tier's.
     body_from_t1: bool = False
     reasoning_stripped_chars: int = 0
     # Exactly one `agent_review finish` line per review, on whichever

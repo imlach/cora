@@ -38,7 +38,9 @@ from __future__ import annotations
 # halves otherwise.
 import os as _os
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 PER_CALL_TIMEOUT_S = int(_os.environ.get("AGENT_REVIEW_PER_CALL_TIMEOUT_S", "180"))
 
@@ -97,6 +99,20 @@ class Budget:
     def mark_cut_short(self, cause: str) -> None:
         self.cut_short = cause
         self.output_incomplete = True
+
+    @contextmanager
+    def side_run(self):
+        """For a run that spends from this budget but does not write the posted
+        body (the second opinion, the patch verifier). Its `cut_short` comes
+        back on the yielded object; the posted review's state stays as it was."""
+        posted = self.cut_short, self.output_incomplete
+        self.cut_short = None
+        side = SimpleNamespace(cut_short=None)
+        try:
+            yield side
+        finally:
+            side.cut_short = self.cut_short
+            self.cut_short, self.output_incomplete = posted
 
     def mark_if_unfinished(self, run, *, recovered: bool = False) -> None:
         """For a body `run` returned: it did not finish if it took a

@@ -42,7 +42,8 @@ class ReviewResult:
     # (0 = full).
     review_scope: str = "full"
     # Why the run behind the review did not finish ("max_iterations" |
-    # "reasoning_spiral" | "output_limit"), else None. Never approves.
+    # "reasoning_spiral" | "output_limit" | "partial_rewrite"), else None.
+    # Never approves.
     cut_short: str | None = None
     fallback_reason: str | None = None
     review_round: int = 0

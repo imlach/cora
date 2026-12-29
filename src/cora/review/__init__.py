@@ -300,8 +300,6 @@ async def _pipeline(run: ReviewRun) -> ReviewResult:
         return skip
     if (skip := await dispatch_tiers(run)) is not None:
         return skip
-    # Read before the second opinion, which shares the budget.
-    run.cut_short = run.budget.cut_short
     await second_opinion_dispatch(run)
     if (skip := await produce_output(run)) is not None:
         return skip

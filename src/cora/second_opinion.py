@@ -69,6 +69,9 @@ class SecondOpinionResult:
     terminated_reason: str | None = None
     tools_available: list[str] = field(default_factory=list)
     model_alias: str | None = None
+    # Why the run behind `body` did not finish, else None. Set by the caller
+    # from the shared budget.
+    cut_short: str | None = None
     # Filled by compose():
     verdict: str | None = None
     has_blocker: bool = False

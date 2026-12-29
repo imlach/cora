@@ -1314,6 +1314,19 @@ def test_cut_short_t1_does_not_replace_a_t0_blocker(
     assert "roken" in result.body
 
 
+def test_cut_short_t0_blocker_is_kept_over_a_cut_short_t1(monkeypatch):
+    result, _reporter, _seen = _run_deep(
+        monkeypatch,
+        t0=(f"🔴 needs changes\n\n{_BLOCKER}", "max_iterations", "max_iterations"),
+        t1=("🟢 looks good\n\nFine.", None, "output_limit"),
+        t1_continuation=True,
+    )
+
+    assert (result.verdict, result.conclusion) == ("needs changes", "failure")
+    assert result.cut_short == "max_iterations"
+    assert "broken" in result.body and "Fine." not in result.body
+
+
 @pytest.mark.parametrize(
     ("body", "words", "verdict"),
     [

@@ -19,6 +19,7 @@ from cora.core.check_run import (
     outcome_external_id,
 )
 from cora.core.leak import (
+    _LEAK_RETRY_BODY_CHAR_CAP,
     build_leak_retry_messages,
     detect_blocker,
     detect_reasoning_leak,
@@ -139,6 +140,13 @@ async def quick_review_retry_for_format(
             f"output_tokens={getattr(usage, 'completion_tokens', None)}, "
             f"reasoning_tokens={getattr(details, 'reasoning_tokens', None)})"
         )
+    # The rewrite becomes the posted review, so it can leave that unfinished.
+    if not budget.cut_short:
+        finish = getattr(response.choices[0], "finish_reason", None)
+        if str(finish or "").lower() == "length":
+            budget.mark_cut_short("output_limit")
+        elif len(leaked_body) > _LEAK_RETRY_BODY_CHAR_CAP:
+            budget.mark_cut_short("partial_rewrite")
     return content, None
 
 
@@ -514,7 +522,7 @@ async def produce_output(run: ReviewRun) -> ReviewResult | None:
         # `failure` conclusion mean "the reviewer found blockers".
         external_id=outcome_external_id(
             INCOMPLETE_EXTERNAL_ID
-            if run.cut_short and not run.verdict
+            if budget.cut_short and not run.verdict
             else VERDICT_EXTERNAL_ID,
             run.terminated_reason,
         ),

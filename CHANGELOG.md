@@ -15,6 +15,11 @@ versions (e.g. `0.0.0.dev60+g257737d`).
   `failure`, keeps only a blocker verdict, proposes no patch and says it was cut
   short. `ReviewResult` gains `cut_short`. A forced verdict and a cut-short T1
   review report the cause as `terminated_reason` instead of a `t1-*` success.
+  The formatting retry cannot approve from a cut-off rewrite or from only the
+  first 6,000 characters of a longer answer.
+- An unfinished second opinion is no longer adopted or counted as agreeing with
+  a patch. A blocker in it still blocks, with its text below the first review.
+- With a custom escalation ladder, a failed T1 no longer discards a T0 blocker.
 - Deep reviews that ended with no verdict now get one tool-free verdict turn
   when no later tier follows. A turn that spends its output budget reasoning is
   retried once at `CORA_CONCLUSION_RETRY_REASONING_EFFORT` (default `none`).

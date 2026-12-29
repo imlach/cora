@@ -2,8 +2,11 @@
 
 A review is unfinished when the run behind its body did not finish:
 it was written after the iteration cap or a reasoning spiral, salvaged,
-produced by a conclude-now recovery turn, or cut off at the output limit.
-The tiers record that in `Budget.cut_short`; nothing else decides it.
+produced by a conclude-now recovery turn, cut off at the output limit, or
+rewritten by the leak retry from only part of the answer. The run that writes
+the body records that in `Budget.cut_short`; nothing else decides it. Runs
+that only spend from the budget, such as a second opinion, keep theirs apart
+(`Budget.side_run`).
 
 Such a review has looked at only part of what it meant to. It may still
 report a blocker, but anything less is not a pass: the verdict line is
@@ -17,40 +20,35 @@ Runs last in the output pipeline, so no other gate can lift the result.
 from __future__ import annotations
 
 from cora.core import config as _c
-from cora.core.leak import _verdict_line_re, verdict_to_conclusion
+from cora.core.leak import strip_verdict_lines, verdict_to_conclusion
 from cora.core.log import _gha_log
-from cora.core.propose_patch import parse_propose_patch_directive
+from cora.core.propose_patch import strip_patch_directives
 from cora.review._state import ReviewRun
 
 _CAUSES = {
     "max_iterations": "it reached the iteration limit",
     "reasoning_spiral": "the model's reasoning did not finish",
     "output_limit": "the model's answer hit its output limit",
+    "partial_rewrite": "its verdict was rewritten from only the start of a "
+    "longer answer",
 }
 
 
 def apply_cut_short_gate(run: ReviewRun) -> None:
     """Mark a cut-short review in its body, drop any non-blocking verdict and
     any patch directive."""
-    if not run.cut_short:
+    cause = run.budget.cut_short
+    if not cause:
         return
     glyphs, words = run.cfg.verdict_glyphs, run.cfg.verdict_words
     # A blocker verdict only comes from the parser, which reads the default
     # words. The CI and retraction gates only ever lower it.
     blocking = run.verdict == _c.VERDICT_WORDS[2]
-    body = run.body_to_post
-    while True:
-        body, directive = parse_propose_patch_directive(body)
-        if directive is None:
-            break
-        _gha_log("propose_patch suppressed — review cut short")
-    verdict_lines = _verdict_line_re(
-        (*_c.VERDICT_GLYPHS, *glyphs), (*_c.VERDICT_WORDS, *words)
-    )
-    rest = verdict_lines.sub("", body).strip()
+    body = strip_patch_directives(run.body_to_post)
+    rest = strip_verdict_lines(body, glyphs, words).strip()
     banner = (
         "⚠️ **Review cut short** because "
-        f"{_CAUSES.get(run.cut_short, run.cut_short)}. This is not an approval: "
+        f"{_CAUSES.get(cause, cause)}. This is not an approval: "
         "what the review did not check may still have problems."
     )
     head = f"{glyphs[2]} {run.verdict}\n\n" if blocking else ""
@@ -59,18 +57,20 @@ def apply_cut_short_gate(run: ReviewRun) -> None:
         run.verdict = None
     _gha_log(
         f"agent_review cut_short pr_number={run.pr_number} "
-        f"reason={run.cut_short} blocking={str(blocking).lower()}"
+        f"reason={cause} blocking={str(blocking).lower()}"
     )
 
 
 def review_conclusion(run: ReviewRun) -> str:
     """The check conclusion for the settled review."""
-    return "failure" if run.cut_short else verdict_to_conclusion(run.verdict)
+    if run.budget.cut_short:
+        return "failure"
+    return verdict_to_conclusion(run.verdict)
 
 
 def review_verdict_line(run: ReviewRun) -> str:
     """The one-line outcome shown on the check run."""
-    if run.cut_short:
+    if run.budget.cut_short:
         return (
             f"verdict: {run.verdict} (review cut short)"
             if run.verdict

@@ -394,6 +394,24 @@ def detect_blocker(
     return False
 
 
+def has_blocker(
+    review_text: str, glyphs: tuple[str, str, str], words: tuple[str, str, str]
+) -> bool:
+    """`detect_blocker` under the default vocabulary or the configured one."""
+    return detect_blocker(review_text) or detect_blocker(
+        review_text, glyphs=glyphs, words=words
+    )
+
+
+def strip_verdict_lines(
+    body: str, glyphs: tuple[str, str, str], words: tuple[str, str, str]
+) -> str:
+    """Remove every verdict marker, default or configured."""
+    return _verdict_line_re(
+        (*VERDICT_GLYPHS, *glyphs), (*VERDICT_WORDS, *words)
+    ).sub("", body)
+
+
 # Verdict → check-run conclusion mapping. Maps the three Verdict values
 # the system prompt asks for to GitHub's check-conclusion enum.
 # `failure` on `needs changes` is load-bearing: a fail-closed

@@ -446,7 +446,7 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
     # triggers see it; the final parse for the posted comment happens
     # later on whichever tier's body wins.
     from cora.core.leak import (
-        detect_blocker,
+        has_blocker,
         parse_verdict_from_body,
         strip_reasoning,
     )
@@ -572,23 +572,14 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
             t0_served=_t0_served,
             t1_served=budget.resolved_model,
         )
-        # A cut-short review does not replace a T0 blocker. Both vocabularies,
-        # because the posted verdict is parsed with the default one.
-        t0_review = strip_reasoning(_t0_interim.body)[0]
-        keep_t0 = bool(
-            outcome.body
-            and budget.cut_short
-            and (
-                detect_blocker(t0_review)
-                or detect_blocker(
-                    t0_review,
-                    glyphs=cfg.verdict_glyphs,
-                    words=cfg.verdict_words,
-                )
-            )
+        # Neither a failed nor a cut-short T1 replaces a T0 blocker.
+        keep_t0 = (not outcome.body or bool(budget.cut_short)) and has_blocker(
+            strip_reasoning(_t0_interim.body)[0],
+            cfg.verdict_glyphs,
+            cfg.verdict_words,
         )
         if keep_t0:
-            _gha_log("T1 was cut short; keeping T0's blocker review")
+            _gha_log("T1 did not finish; keeping T0's blocker review")
         if not outcome.body or keep_t0:
             budget.cut_short = t0_cut_short
         if outcome.body and not keep_t0:
@@ -596,7 +587,8 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
             # entry path to the finish-line `terminated_reason`.
             run.body_from_t1 = True
             run.final_body = outcome.body
-            run.terminated_reason = outcome.terminated_reason
+            # Not every connector names an unfinished tier's cause.
+            run.terminated_reason = outcome.terminated_reason or budget.cut_short
             if outcome.tools:
                 run.tools_available = sorted(
                     set(run.tools_available) | set(outcome.tools)
@@ -743,27 +735,29 @@ async def second_opinion_dispatch(run: ReviewRun) -> None:
         cfg=run.cfg, is_quick=run.is_quick, primary_body=run.final_body
     ):
         return
-    run.second_opinion_result = await run.second_opinion.dispatch(
-        cfg=run.cfg,
-        endpoint_base_url=f"{run.base_url.rstrip('/')}/v1",
-        api_key=run.api_key,
-        system_prompt=run.system_prompt,
-        initial_user_prompt=run.initial_user_prompt,
-        budget=run.budget,
-        timeout_s=run.per_call_timeout_s,
-        pr_number=run.pr_number,
-        repo=run.repo,
-        mcp_url=run.mcp_url,
-        mcp_headers=run.mcp_headers,
-        mcp_actions_url=run.mcp_actions_url,
-        mcp_actions_headers=run.mcp_actions_headers,
-        web_fetch_url=run.web_fetch_url,
-        extra_sessions=run.cfg.mcp_servers,
-        git=run.git,
-        log=_gha_log,
-        iter_log=run.iter_log,
-        primary_terminated_reason=run.terminated_reason,
-    )
+    with run.budget.side_run() as side:
+        run.second_opinion_result = await run.second_opinion.dispatch(
+            cfg=run.cfg,
+            endpoint_base_url=f"{run.base_url.rstrip('/')}/v1",
+            api_key=run.api_key,
+            system_prompt=run.system_prompt,
+            initial_user_prompt=run.initial_user_prompt,
+            budget=run.budget,
+            timeout_s=run.per_call_timeout_s,
+            pr_number=run.pr_number,
+            repo=run.repo,
+            mcp_url=run.mcp_url,
+            mcp_headers=run.mcp_headers,
+            mcp_actions_url=run.mcp_actions_url,
+            mcp_actions_headers=run.mcp_actions_headers,
+            web_fetch_url=run.web_fetch_url,
+            extra_sessions=run.cfg.mcp_servers,
+            git=run.git,
+            log=_gha_log,
+            iter_log=run.iter_log,
+            primary_terminated_reason=run.terminated_reason,
+        )
+    run.second_opinion_result.cut_short = side.cut_short
     if run.second_opinion_result.model_alias:
         run.tiers_run.append(run.second_opinion_result.model_alias)
     if run.second_opinion_result.body and run.second_opinion_result.tools_available:

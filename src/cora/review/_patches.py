@@ -184,6 +184,7 @@ async def dispatch_patches(run: ReviewRun) -> None:
                 t2_v, t2_reason = classify_t2_verdict(
                     t2_body=so_result.body,
                     t2_terminated_reason=so_result.terminated_reason,
+                    t2_cut_short=so_result.cut_short,
                 )
                 escalation_outcome_obj = compose_escalation_outcome(
                     t2_verdict=t2_v,
@@ -208,47 +209,48 @@ async def dispatch_patches(run: ReviewRun) -> None:
                 )
                 from cora.core.t2_dispatch import call_t2_alt_reviewer
 
-                try:
-                    (
-                        esc_t2_body,
-                        esc_t2_term,
-                        _esc_t2_tools,
-                    ) = await call_t2_alt_reviewer(
-                        endpoint_base_url=f"{run.base_url.rstrip('/')}/v1",
-                        llm_gateway_key=run.api_key,
-                        t2_model_alias=t2_model_alias,
-                        system_prompt=run.system_prompt,
-                        initial_user_prompt=verifier_prompt,
-                        budget=budget,
-                        timeout_s=run.per_call_timeout_s,
-                        pr_number=pr_number,
-                        repo=run.repo,
-                        mcp_url=run.mcp_url,
-                        mcp_headers=run.mcp_headers,
-                        mcp_actions_url=run.mcp_actions_url,
-                        mcp_actions_headers=run.mcp_actions_headers,
-                        web_fetch_url=run.web_fetch_url,
-                        web_fetch_headers=None,
-                        extra_sessions=cfg.mcp_servers,
-                        allowed_tools=set(cfg.read_tools)
-                        | set(cfg.action_tools)
-                        | set(cfg.web_tools)
-                        | set(cfg.local_repo_tools)
-                        | set(cfg.extra_tools),
-                        tool_arg_defaults={
-                            "web_fetch_doc": {"caller": "cora"},
-                        },
-                        max_iterations=t2_max_iters_esc,
-                        gha_log=run.iter_log,
-                        cfg=cfg,
-                        git_provider=run.git,
-                    )
-                except Exception as exc:  # noqa: BLE001 — soft-fail
-                    esc_t2_body, esc_t2_term, _esc_t2_tools = (
-                        None,
-                        f"agent-loop-errored: {type(exc).__name__}",
-                        [],
-                    )
+                with budget.side_run() as side:
+                    try:
+                        (
+                            esc_t2_body,
+                            esc_t2_term,
+                            _esc_t2_tools,
+                        ) = await call_t2_alt_reviewer(
+                            endpoint_base_url=f"{run.base_url.rstrip('/')}/v1",
+                            llm_gateway_key=run.api_key,
+                            t2_model_alias=t2_model_alias,
+                            system_prompt=run.system_prompt,
+                            initial_user_prompt=verifier_prompt,
+                            budget=budget,
+                            timeout_s=run.per_call_timeout_s,
+                            pr_number=pr_number,
+                            repo=run.repo,
+                            mcp_url=run.mcp_url,
+                            mcp_headers=run.mcp_headers,
+                            mcp_actions_url=run.mcp_actions_url,
+                            mcp_actions_headers=run.mcp_actions_headers,
+                            web_fetch_url=run.web_fetch_url,
+                            web_fetch_headers=None,
+                            extra_sessions=cfg.mcp_servers,
+                            allowed_tools=set(cfg.read_tools)
+                            | set(cfg.action_tools)
+                            | set(cfg.web_tools)
+                            | set(cfg.local_repo_tools)
+                            | set(cfg.extra_tools),
+                            tool_arg_defaults={
+                                "web_fetch_doc": {"caller": "cora"},
+                            },
+                            max_iterations=t2_max_iters_esc,
+                            gha_log=run.iter_log,
+                            cfg=cfg,
+                            git_provider=run.git,
+                        )
+                    except Exception as exc:  # noqa: BLE001 — soft-fail
+                        esc_t2_body, esc_t2_term, _esc_t2_tools = (
+                            None,
+                            f"agent-loop-errored: {type(exc).__name__}",
+                            [],
+                        )
                 # Leak detection on the T2 body — a leaked body collapses
                 # to skipped, not implicit-disagree.
                 if esc_t2_body:
@@ -261,7 +263,9 @@ async def dispatch_patches(run: ReviewRun) -> None:
                     else:
                         esc_t2_body = _t2b
                 t2_v, t2_reason = classify_t2_verdict(
-                    t2_body=esc_t2_body, t2_terminated_reason=esc_t2_term
+                    t2_body=esc_t2_body,
+                    t2_terminated_reason=esc_t2_term,
+                    t2_cut_short=side.cut_short,
                 )
                 escalation_outcome_obj = compose_escalation_outcome(
                     t2_verdict=t2_v,

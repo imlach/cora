@@ -31,15 +31,47 @@ from cora.core import config as _c
 from cora.core.leak import (
     detect_blocker,
     detect_reasoning_leak,
+    has_blocker,
     parse_verdict_from_body,
     strip_reasoning,
+    strip_verdict_lines,
 )
+from cora.core.propose_patch import strip_patch_directives
 from cora.second_opinion import SecondOpinionProvider, SecondOpinionResult
 
 if TYPE_CHECKING:
     from cora.config import ReviewerConfig
     from cora.core.mcp_sessions import McpServerSpec
     from cora.providers.git import GitProvider
+
+
+def _keep_primary(
+    *,
+    result: SecondOpinionResult,
+    cfg: ReviewerConfig,
+    t2_body: str,
+    primary_body: str,
+    log: Callable[[str], None],
+) -> str:
+    """A second opinion that did not finish is never adopted. A blocker in it
+    still blocks: the verdict is raised and its text follows the primary."""
+    result.body = t2_body
+    vocabulary = cfg.verdict_glyphs, cfg.verdict_words
+    if not has_blocker(t2_body, *vocabulary):
+        log(f"T2 did not finish ({result.cut_short}); keeping the primary review")
+        return primary_body
+    log(f"T2 did not finish ({result.cut_short}) but reported a blocker")
+    result.has_blocker, result.verdict = True, _c.VERDICT_WORDS[2]
+    kept = strip_verdict_lines(primary_body, *vocabulary).strip()
+    reported = strip_verdict_lines(strip_patch_directives(t2_body), *vocabulary)
+    return (
+        f"{_c.VERDICT_GLYPHS[2]} {result.verdict}\n\n"
+        "⚠️ **The second opinion did not finish**, but it reported a blocker. "
+        "Its text follows the first review.\n\n"
+        f"{kept}\n\n---\n\n"
+        f"**Second opinion (`{result.model_alias}`), unfinished:**\n\n"
+        f"{reported.strip()}\n"
+    )
 
 
 class T2SecondOpinion(SecondOpinionProvider):
@@ -176,6 +208,14 @@ class T2SecondOpinion(SecondOpinionProvider):
                     "keeping primary body, skipping disagreement composition"
                 )
                 result.body = None
+            elif result.cut_short:
+                body_to_post = _keep_primary(
+                    result=result,
+                    cfg=cfg,
+                    t2_body=t2_body_to_post,
+                    primary_body=body_to_post,
+                    log=log,
+                )
             else:
                 from cora.core.disagreement import TierVerdict, resolve_disagreement
                 from cora.core.kv_continuation import T1_TERMINATED_REASONS

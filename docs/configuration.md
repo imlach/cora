@@ -61,14 +61,21 @@ A review is cut short when the run behind it did not finish:
   the review from the evidence gathered.
 - a spiral recovery or degraded-thinking turn wrote it.
 - the answer hit the output limit, in quick or deep mode.
+- the formatting retry, which adds a missing verdict line, hit that limit or
+  could read only the first 6,000 characters of a longer answer.
 
 Such a review is marked "Review cut short" and never approves. A blocker
 verdict stays; any other verdict is removed, and no patch is proposed. A later
-tier's cut-short review does not replace an earlier blocker. The check
+tier that fails or is cut short does not replace an earlier blocker. The check
 concludes `failure` and `ReviewResult.cut_short` names the cause:
-`max_iterations`, `reasoning_spiral` or `output_limit`. A forced verdict and a
-cut-short T1 review also report the cause as `terminated_reason`; a wrapper
-that retries on it should include all three.
+`max_iterations`, `reasoning_spiral`, `output_limit` or `partial_rewrite`. A
+forced verdict and a cut-short T1 review also report the cause as
+`terminated_reason`; a wrapper that retries on it should include the first
+three.
+
+A second opinion that did not finish does not cut the review short. It is never
+adopted and never agrees with a patch. A blocker in it still makes the verdict
+`needs changes`, with its text below the first review.
 
 ## Incremental Re-review
 

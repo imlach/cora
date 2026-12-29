@@ -38,7 +38,7 @@ def finalize(run: ReviewRun) -> ReviewResult:
         verdict=verdict,
         verdict_line=review_verdict_line(run),
         conclusion=review_conclusion(run),
-        cut_short=run.cut_short,
+        cut_short=run.budget.cut_short,
         body=body_to_post,
         mode=run.mode,
         budget=run.budget,
