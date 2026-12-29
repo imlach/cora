@@ -13,21 +13,27 @@ import time
 from cora.core import config as _c
 from cora.core.budget import Budget
 from cora.core.check_run import (
+    INCOMPLETE_EXTERNAL_ID,
     NO_BODY_EXTERNAL_ID,
     VERDICT_EXTERNAL_ID,
     outcome_external_id,
 )
 from cora.core.leak import (
+    _LEAK_RETRY_BODY_CHAR_CAP,
     build_leak_retry_messages,
     detect_blocker,
     detect_reasoning_leak,
     parse_verdict_from_body,
     strip_reasoning,
-    verdict_to_conclusion,
 )
 from cora.core.log import _gha_log
 from cora.result import ReviewResult
 from cora.review._ci_gate import apply_ci_verdict_gate
+from cora.review._cut_short import (
+    apply_cut_short_gate,
+    review_conclusion,
+    review_verdict_line,
+)
 from cora.review._incremental import settle_and_save
 from cora.review._retraction_gate import apply_retraction_verdict_gate
 from cora.review._state import ReviewRun
@@ -134,6 +140,13 @@ async def quick_review_retry_for_format(
             f"output_tokens={getattr(usage, 'completion_tokens', None)}, "
             f"reasoning_tokens={getattr(details, 'reasoning_tokens', None)})"
         )
+    # The rewrite becomes the posted review, so it can leave that unfinished.
+    if not budget.cut_short:
+        finish = getattr(response.choices[0], "finish_reason", None)
+        if str(finish or "").lower() == "length":
+            budget.mark_cut_short("output_limit")
+        elif len(leaked_body) > _LEAK_RETRY_BODY_CHAR_CAP:
+            budget.mark_cut_short("partial_rewrite")
     return content, None
 
 
@@ -496,16 +509,22 @@ async def produce_output(run: ReviewRun) -> ReviewResult | None:
     # that a carried blocker holds up. Saves before the publish below.
     settle_and_save(run)
 
+    # After the save, which may raise the verdict to a carried blocker.
+    apply_cut_short_gate(run)
+
     _finalize_observability(
         run,
-        verdict_line=f"verdict: {run.verdict}" if run.verdict else "no verdict parsed",
-        conclusion=verdict_to_conclusion(run.verdict),
+        verdict_line=review_verdict_line(run),
+        conclusion=review_conclusion(run),
         body_for_summary=run.body_to_post,
         leak_flag=False,
         # A real review body reached the PR. This is the tag that makes a
         # `failure` conclusion mean "the reviewer found blockers".
         external_id=outcome_external_id(
-            VERDICT_EXTERNAL_ID, run.terminated_reason
+            INCOMPLETE_EXTERNAL_ID
+            if budget.cut_short and not run.verdict
+            else VERDICT_EXTERNAL_ID,
+            run.terminated_reason,
         ),
     )
 
@@ -516,7 +535,9 @@ async def produce_output(run: ReviewRun) -> ReviewResult | None:
         from cora.core.loop_logging import log_tier_verdict
 
         primary_tier = (
-            "T1" if terminated_reason in T1_TERMINATED_REASONS else "T0"
+            "T1"
+            if run.body_from_t1 or terminated_reason in T1_TERMINATED_REASONS
+            else "T0"
         )
         log_tier_verdict(
             pr_number=pr_number,

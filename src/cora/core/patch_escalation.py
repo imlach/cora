@@ -141,6 +141,7 @@ def classify_t2_verdict(
     *,
     t2_body: str | None,
     t2_terminated_reason: str | None,
+    t2_cut_short: str | None = None,
 ) -> tuple[EscalationVerdict, str | None]:
     """Map the T2 call result to one of (agree, disagree, skipped).
 
@@ -162,7 +163,13 @@ def classify_t2_verdict(
     "T0's patch is a valid fix", so a same-prompt T2 saying anything
     else is, by definition, dissent on the patch.
     """
-    from cora.core.leak import parse_verdict_from_body
+    from cora.core.leak import detect_blocker, parse_verdict_from_body
+
+    # An unfinished T2 cannot agree; only a blocker in it counts.
+    if t2_cut_short:
+        if detect_blocker(t2_body or ""):
+            return "disagree", "needs changes"
+        return "skipped", t2_cut_short
 
     if not t2_body:
         reason = t2_terminated_reason or "no body"

@@ -703,6 +703,9 @@ DASHBOARD_PATH = os.environ.get("GRAFANA_DASHBOARD_PATH", "")
 # Opt-in stop after repeated identical successful read calls and results.
 NO_PROGRESS_TOOL_LIMIT = 0
 CONCLUSION_REASONING_EFFORT: str | None = None
+# Effort for the one retry of a verdict turn that hit the completion ceiling.
+# "none" turns reasoning off where the backend supports it. None: no retry.
+CONCLUSION_RETRY_REASONING_EFFORT: str | None = "none"
 NO_PROGRESS_EVIDENCE_LIMIT = 0
 
 # ── Incremental re-review (see review/_incremental.py) ───────────────

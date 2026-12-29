@@ -28,6 +28,8 @@ from cora.core.config import CHECK_RUN_NAME, DASHBOARD_PATH, GRAFANA_BASE
 # (`cora:no-body:max_iterations`) so a retry policy can key on the
 # terminal state as well as the class.
 NO_BODY_EXTERNAL_ID = "cora:no-body"
+# A review cut short with no blocker: `failure`, but not a finding.
+INCOMPLETE_EXTERNAL_ID = "cora:incomplete"
 SKIP_EXTERNAL_ID = "cora:skip"
 VERDICT_EXTERNAL_ID = "cora:verdict"
 

@@ -50,7 +50,7 @@ Events emitted (`event=…` label):
 - `spiral_redraw` — a turn hit the completion ceiling without
   committing and the identical payload was re-sent once. Adds
   `turn=…`, `outcome=…` (`recovered` / `spiralled_again` /
-  `errored` / `skipped`). Emitted from the tier callers, which own
+  `errored` / `cap_reached` / `skipped`). Emitted from the tier callers, which own
   the agent context the re-draw runs inside.
 - `spiral_detected` — streaming only. Reasoning deltas passed
   `thinking_budget_tokens` with no text or tool-call delta, so the
@@ -948,6 +948,7 @@ def log_spiral_redraw(
       - `recovered`      — the re-draw produced a usable body
       - `spiralled_again`— the re-draw hit the ceiling the same way
       - `errored`        — the re-draw raised (MCP blip, wall-time, …)
+      - `cap_reached`    — the re-draw ran on into the iteration cap
       - `skipped`        — detection fired but no re-draw ran (disabled,
                            or no committed prefix to re-send)
 

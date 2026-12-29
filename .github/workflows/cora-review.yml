@@ -123,14 +123,14 @@ jobs:
           if [[ "${{ contains(github.event.pull_request.labels.*.name, 'review-large') }}" == "true" ]]; then
             echo "max_iterations=12" >> "$GITHUB_OUTPUT"
             echo "skip_t0=true" >> "$GITHUB_OUTPUT"
-            echo "t1_max_iterations=12" >> "$GITHUB_OUTPUT"
+            echo "t1_max_iterations=40" >> "$GITHUB_OUTPUT"
             echo "t1_wall_time_s=1200" >> "$GITHUB_OUTPUT"
             echo "review_model=deepseek/deepseek-v4.1-flash-1214" >> "$GITHUB_OUTPUT"
             echo "Mode: large (skip T0, start on T1, extended budgets)"
           elif [[ "${{ contains(github.event.pull_request.labels.*.name, 'review-deep') }}" == "true" ]]; then
             echo "max_iterations=12" >> "$GITHUB_OUTPUT"
             echo "skip_t0=false" >> "$GITHUB_OUTPUT"
-            echo "t1_max_iterations=6" >> "$GITHUB_OUTPUT"
+            echo "t1_max_iterations=24" >> "$GITHUB_OUTPUT"
             echo "t1_wall_time_s=600" >> "$GITHUB_OUTPUT"
             echo "review_model=deepseek/deepseek-v4.1-flash-1214" >> "$GITHUB_OUTPUT"
             echo "Mode: deep"

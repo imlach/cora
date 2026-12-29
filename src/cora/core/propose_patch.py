@@ -40,6 +40,8 @@ from __future__ import annotations
 import json
 import re
 
+from cora.core.log import _gha_log
+
 # ---------------------------------------------------------------------------
 # Limits — strict on purpose. Catch directives that are too big / too
 # wide / off the allowed paths before they make any API calls.
@@ -120,6 +122,15 @@ def parse_propose_patch_directive(body: str) -> tuple[str, dict | None]:
         return body, None
     cleaned = body[:m.start()].rstrip() + "\n\n" + body[m.end():].lstrip()
     return cleaned.rstrip() + "\n", directive
+
+
+def strip_patch_directives(body: str) -> str:
+    """Remove every directive, for a review that may not propose a patch."""
+    while True:
+        body, directive = parse_propose_patch_directive(body)
+        if directive is None:
+            return body
+        _gha_log("propose_patch suppressed — review did not finish")
 
 
 # ---------------------------------------------------------------------------

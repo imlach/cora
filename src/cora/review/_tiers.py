@@ -321,6 +321,12 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
     else:
         _gha_log("deep mode: dispatching via deep_review_call")
         run.tiers_run.append(model)
+        # What no later tier will pick up, T0 has to finish itself.
+        force_verdict_on = set()
+        if policy.next_tier(0) is None or "wall_hit" not in policy.escalate_on:
+            force_verdict_on.add("max_iterations")
+        if not cfg.spiral_escalation:
+            force_verdict_on.add("reasoning_spiral")
         (
             run.final_body,
             run.terminated_reason,
@@ -351,6 +357,7 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
             gha_log=run.iter_log,
             cfg=cfg,
             git_provider=run.git,
+            force_verdict_on=frozenset(force_verdict_on),
         )
 
     # Tool-use trajectory capture (opt-in; no-op unless
@@ -409,7 +416,8 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
     #     model said anything, so there's no trajectory to resume; T1
     #     runs on a different endpoint and starts fresh.
     #   - exhausted spiral (`cfg.spiral_escalation` killswitch) — T0's
-    #     draw spiralled and the bounded re-draw spiralled again. The
+    #     draw spiralled and the bounded re-draw (and the opt-in recovery
+    #     turn) failed too. The
     #     spiral is a property of the T0 reasoning model, not the PR, so
     #     T1 resumes the committed trajectory instead of the review
     #     soft-failing to a cancelled check-run. Other
@@ -425,15 +433,23 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
         run.terminated_reason == "per_call_timeout"
         and not has_model_response(t0_messages)
     )
-    spiral_escalation = (
-        cfg.spiral_escalation
-        and run.terminated_reason == "agent-loop-errored: spiral-redraw-exhausted"
+    spiral_escalation = cfg.spiral_escalation and (
+        run.terminated_reason or ""
+    ).startswith(
+        (
+            "agent-loop-errored: spiral-redraw-exhausted",
+            "agent-loop-errored: spiral-recovery-failed",
+        )
     )
     required_tool_retry = run.terminated_reason == "required-tool-unhonored"
     # Parse the T0 verdict up front so the blocker / low_confidence
     # triggers see it; the final parse for the posted comment happens
     # later on whichever tier's body wins.
-    from cora.core.leak import parse_verdict_from_body
+    from cora.core.leak import (
+        has_blocker,
+        parse_verdict_from_body,
+        strip_reasoning,
+    )
 
     _t0_interim = ReviewResult(
         verdict=parse_verdict_from_body(
@@ -545,6 +561,8 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
         from cora.core.litellm_capture import served_model_from_messages
 
         _t0_served = served_model_from_messages(t0_messages)
+        # The flag describes the body that posts, which may now be T1's.
+        t0_cut_short, budget.cut_short = budget.cut_short, None
         outcome = await run_escalation(
             policy, esc_ctx, _continuation_tier_runner(esc_ctx.extra)
         )
@@ -554,16 +572,28 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
             t0_served=_t0_served,
             t1_served=budget.resolved_model,
         )
-        if outcome.body:
+        # Neither a failed nor a cut-short T1 replaces a T0 blocker.
+        keep_t0 = (not outcome.body or bool(budget.cut_short)) and has_blocker(
+            strip_reasoning(_t0_interim.body)[0],
+            cfg.verdict_glyphs,
+            cfg.verdict_words,
+        )
+        if keep_t0:
+            _gha_log("T1 did not finish; keeping T0's blocker review")
+        if not outcome.body or keep_t0:
+            budget.cut_short = t0_cut_short
+        if outcome.body and not keep_t0:
             # T1 produced a verdict — adopt it. The connector mapped the
             # entry path to the finish-line `terminated_reason`.
+            run.body_from_t1 = True
             run.final_body = outcome.body
-            run.terminated_reason = outcome.terminated_reason
+            # Not every connector names an unfinished tier's cause.
+            run.terminated_reason = outcome.terminated_reason or budget.cut_short
             if outcome.tools:
                 run.tools_available = sorted(
                     set(run.tools_available) | set(outcome.tools)
                 )
-        else:
+        elif not keep_t0:
             # T1 also failed; the connector returned the T0
             # terminated_reason so the original wall-hit isn't masked.
             run.terminated_reason = outcome.terminated_reason
@@ -705,27 +735,29 @@ async def second_opinion_dispatch(run: ReviewRun) -> None:
         cfg=run.cfg, is_quick=run.is_quick, primary_body=run.final_body
     ):
         return
-    run.second_opinion_result = await run.second_opinion.dispatch(
-        cfg=run.cfg,
-        endpoint_base_url=f"{run.base_url.rstrip('/')}/v1",
-        api_key=run.api_key,
-        system_prompt=run.system_prompt,
-        initial_user_prompt=run.initial_user_prompt,
-        budget=run.budget,
-        timeout_s=run.per_call_timeout_s,
-        pr_number=run.pr_number,
-        repo=run.repo,
-        mcp_url=run.mcp_url,
-        mcp_headers=run.mcp_headers,
-        mcp_actions_url=run.mcp_actions_url,
-        mcp_actions_headers=run.mcp_actions_headers,
-        web_fetch_url=run.web_fetch_url,
-        extra_sessions=run.cfg.mcp_servers,
-        git=run.git,
-        log=_gha_log,
-        iter_log=run.iter_log,
-        primary_terminated_reason=run.terminated_reason,
-    )
+    with run.budget.side_run() as side:
+        run.second_opinion_result = await run.second_opinion.dispatch(
+            cfg=run.cfg,
+            endpoint_base_url=f"{run.base_url.rstrip('/')}/v1",
+            api_key=run.api_key,
+            system_prompt=run.system_prompt,
+            initial_user_prompt=run.initial_user_prompt,
+            budget=run.budget,
+            timeout_s=run.per_call_timeout_s,
+            pr_number=run.pr_number,
+            repo=run.repo,
+            mcp_url=run.mcp_url,
+            mcp_headers=run.mcp_headers,
+            mcp_actions_url=run.mcp_actions_url,
+            mcp_actions_headers=run.mcp_actions_headers,
+            web_fetch_url=run.web_fetch_url,
+            extra_sessions=run.cfg.mcp_servers,
+            git=run.git,
+            log=_gha_log,
+            iter_log=run.iter_log,
+            primary_terminated_reason=run.terminated_reason,
+        )
+    run.second_opinion_result.cut_short = side.cut_short
     if run.second_opinion_result.model_alias:
         run.tiers_run.append(run.second_opinion_result.model_alias)
     if run.second_opinion_result.body and run.second_opinion_result.tools_available:

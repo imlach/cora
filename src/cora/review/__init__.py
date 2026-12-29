@@ -24,7 +24,9 @@ below is the whole control flow:
                 finding gate and state save (`_output`)
     _tiers      quick call / deep loop, escalation ladder, second opinion
     _output     leak pipeline, observability trail, CI-verdict gate
-                (`_ci_gate`, issue #23 — pre-check-post), verdict parse
+                (`_ci_gate`, issue #23 — pre-check-post), verdict parse,
+                cut-short gate (`_cut_short`: an unfinished review never
+                approves)
     _patches    propose_patch dispatch + T2 patch escalation
     _finalize   ReviewResult, eval dumps, comment post, automerge pause
 

@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import json
 
-from cora.core.leak import detect_blocker, verdict_to_conclusion
+from cora.core.leak import detect_blocker
 from cora.result import ReviewResult
+from cora.review._cut_short import review_conclusion, review_verdict_line
 from cora.review._state import ReviewRun
 
 
@@ -35,8 +36,9 @@ def finalize(run: ReviewRun) -> ReviewResult:
 
     result = ReviewResult(
         verdict=verdict,
-        verdict_line=f"verdict: {verdict}" if verdict else "no verdict parsed",
-        conclusion=verdict_to_conclusion(verdict),
+        verdict_line=review_verdict_line(run),
+        conclusion=review_conclusion(run),
+        cut_short=run.budget.cut_short,
         body=body_to_post,
         mode=run.mode,
         budget=run.budget,

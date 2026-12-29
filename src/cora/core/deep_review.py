@@ -37,6 +37,7 @@ from cora.core.budget import (
     PydanticAIUsageAdapter,
     account_run_usage,
     resolve_run_usage,
+    run_counted,
 )
 
 if TYPE_CHECKING:
@@ -457,6 +458,9 @@ async def deep_review_call(
     # tools. None → LocalGitProvider (the in-CI checkout), the
     # default behaviour.
     git_provider: GitProvider | None = None,
+    # Causes ("max_iterations", "reasoning_spiral") no later tier picks up,
+    # so this run must end with a verdict turn of its own.
+    force_verdict_on: frozenset[str] = frozenset(),
 ) -> tuple[str, str | None, list[str], list]:
     """Drive one deep-mode review run. Returns
     `(final_body, terminated_reason, tools_available, messages)` so
@@ -503,6 +507,10 @@ async def deep_review_call(
         back empty, ONE bounded recovery `agent.run` re-seeded with the
         captured partial reasoning + a "conclude now" directive (see
         `cora.core.spiral`).
+      - Forced verdict: for a cause in `force_verdict_on`, a run that would
+        end without a body spends one tool-free turn writing the review from
+        the evidence gathered. It returns `(body, cause, …)` with
+        `budget.cut_short` set, so the review cannot approve.
       - Salvage: with both rungs spent, a turn that produced any visible
         text returns that text — a truncated review, which is what this
         path produced before either rung existed. Only a thinking-only
@@ -510,7 +518,7 @@ async def deep_review_call(
         spiral-redraw-exhausted` outcome — which the tier dispatcher
         escalates to T1 (`cfg.spiral_escalation`) before soft-failing.
     """
-    from pydantic_ai import ModelSettings, UsageLimits
+    from pydantic_ai import ModelSettings, UsageLimits, capture_run_messages
     from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
 
     from cora.core.agent import (
@@ -697,6 +705,8 @@ async def deep_review_call(
     stream_on = cfg is not None and cfg.stream_detection
 
     result = None
+    # Set when a conclude-now turn wrote the body instead of the loop.
+    concluded_by_recovery = False
     # The live run handle, hoisted so every exit — clean, cap-trip,
     # wall-time, errored — can account the tokens it burned. Stays None
     # if the agent context never opened. See `account_run_usage`.
@@ -992,126 +1002,11 @@ async def deep_review_call(
                         reason="no_committed_prefix",
                     )
                 else:
-                    try:
-                        redraw = await agent.run(
-                            # A pure re-send unless an aborted stream
-                            # left visible text — then resume from it
-                            # rather than throwing the work away.
-                            (
-                                _spiral.build_resume_leadin(redraw_prior_text)
-                                if redraw_prior_text.strip()
-                                else None
-                            ),
-                            message_history=prefix,
-                            deps=deps,
-                            model_settings=ModelSettings(
-                                max_tokens=deep_max_tokens,
-                                temperature=0.2,
-                                timeout=timeout_s,
-                                **_merge_extra_bodies(
-                                    _thinking_extra_body(
-                                        cfg.enable_thinking if cfg is not None else None
-                                    ),
-                                    _reasoning_effort_extra_body(
-                                        cfg.t0_reasoning_effort
-                                        if cfg is not None
-                                        else None
-                                    ),
-                                ),
-                            ),
-                            # Whatever iteration budget the main loop
-                            # left; the re-draw is a continuation of the
-                            # same review, not a fresh allowance.
-                            usage_limits=UsageLimits(
-                                request_limit=max(1, max_iterations - redraw_from_turn)
-                            ),
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        redraw_outcome = (
-                            "spiralled_again"
-                            if _spiral.is_completion_ceiling_exception(exc)
-                            else "errored"
-                        )
-                        log_spiral_redraw(
-                            phase="T0",
-                            pr_number=pr_number,
-                            turn=redraw_from_turn,
-                            outcome=redraw_outcome,
-                            log=gha_log,
-                            detail=f'"{exc!s:.120}"',
-                        )
-                        # Last resort. The payload has now spiralled
-                        # twice, so the model has shown that on THIS
-                        # draw its reasoning doesn't terminate. One
-                        # bounded write-up turn with reasoning
-                        # mechanically off — `request_limit=1` so it
-                        # cannot make an un-reasoned tool decision, and
-                        # seeded with the conclude-now directive so it
-                        # commits what it already worked out. Opt-in.
-                        if (
-                            redraw_outcome == "spiralled_again"
-                            and cfg is not None
-                            and cfg.spiral_degrade_thinking
-                        ):
-                            try:
-                                degraded = await agent.run(
-                                    _spiral.build_recovery_leadin(
-                                        _spiral.extract_partial_reasoning(
-                                            messages,
-                                            char_cap=(
-                                                cfg.spiral_recovery_reasoning_char_cap
-                                            ),
-                                        )
-                                    ),
-                                    message_history=prefix,
-                                    deps=deps,
-                                    model_settings=ModelSettings(
-                                        max_tokens=(
-                                            cfg.spiral_recovery_max_output_tokens
-                                        ),
-                                        temperature=0.2,
-                                        timeout=timeout_s,
-                                        **_merge_extra_bodies(
-                                            _no_thinking_extra_body(),
-                                            _reasoning_effort_extra_body(
-                                                cfg.t0_reasoning_effort
-                                            ),
-                                        ),
-                                    ),
-                                    usage_limits=UsageLimits(request_limit=1),
-                                )
-                            except Exception as degrade_exc:  # noqa: BLE001
-                                log_spiral_redraw(
-                                    phase="T0",
-                                    pr_number=pr_number,
-                                    turn=redraw_from_turn,
-                                    outcome="degraded_failed",
-                                    log=gha_log,
-                                    detail=f'"{degrade_exc!s:.120}"',
-                                )
-                            else:
-                                result = degraded
-                                _account(degraded)
-                                try:
-                                    messages = list(degraded.all_messages())
-                                except Exception:  # noqa: BLE001
-                                    pass
-                                log_spiral_redraw(
-                                    phase="T0",
-                                    pr_number=pr_number,
-                                    turn=redraw_from_turn,
-                                    outcome="recovered_degraded",
-                                    log=gha_log,
-                                )
-                    else:
-                        redraw_messages = list(redraw.all_messages())
-                        # Fold the re-draw's own dispatches into the
-                        # shared accounting — `agent.run` drives its loop
-                        # outside `iter_with_turn_logging`, so nothing
-                        # else counts them.
-                        for name in _spiral.tool_call_names(
-                            redraw_messages, start=len(prefix)
-                        ):
+                    def _count_redraw_tools(history: list) -> list[str]:
+                        # `agent.run` drives its loop outside
+                        # `iter_with_turn_logging`, so nothing else counts.
+                        names = _spiral.tool_call_names(history, start=len(prefix))
+                        for name in names:
                             tool_call_counter[name] = (
                                 tool_call_counter.get(name, 0) + 1
                             )
@@ -1119,21 +1014,152 @@ async def deep_review_call(
                                 budget.add_tool_call(name)
                             except Exception:  # noqa: BLE001
                                 pass
-                        result = redraw
-                        _account(redraw)
-                        messages = redraw_messages
-                        log_spiral_redraw(
-                            phase="T0",
-                            pr_number=pr_number,
-                            turn=redraw_from_turn,
-                            outcome="recovered",
-                            log=gha_log,
-                            redraw_tool_calls=len(
-                                _spiral.tool_call_names(
-                                    redraw_messages, start=len(prefix)
-                                )
-                            ),
-                        )
+                        return names
+
+                    with capture_run_messages() as redraw_history:
+                        try:
+                            redraw = await run_counted(
+                                agent,
+                                budget,
+                                # A pure re-send unless an aborted stream
+                                # left visible text — then resume from it
+                                # rather than throwing the work away.
+                                (
+                                    _spiral.build_resume_leadin(redraw_prior_text)
+                                    if redraw_prior_text.strip()
+                                    else None
+                                ),
+                                message_history=prefix,
+                                deps=deps,
+                                model_settings=ModelSettings(
+                                    max_tokens=deep_max_tokens,
+                                    temperature=0.2,
+                                    timeout=timeout_s,
+                                    **_merge_extra_bodies(
+                                        _thinking_extra_body(
+                                            cfg.enable_thinking if cfg is not None else None
+                                        ),
+                                        _reasoning_effort_extra_body(
+                                            cfg.t0_reasoning_effort
+                                            if cfg is not None
+                                            else None
+                                        ),
+                                    ),
+                                ),
+                                # Whatever iteration budget the main loop
+                                # left; the re-draw is a continuation of the
+                                # same review, not a fresh allowance.
+                                usage_limits=UsageLimits(
+                                    request_limit=max(1, max_iterations - redraw_from_turn)
+                                ),
+                            )
+                        except UsageLimitExceeded:
+                            # The re-draw answered and ran on until the cap, which
+                            # is a wall-hit, not a second spiral.
+                            messages = list(redraw_history) or messages
+                            _count_redraw_tools(messages)
+                            early_terminated_reason = "max_iterations"
+                            log_spiral_redraw(
+                                phase="T0",
+                                pr_number=pr_number,
+                                turn=redraw_from_turn,
+                                outcome="cap_reached",
+                                log=gha_log,
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            redraw_outcome = (
+                                "spiralled_again"
+                                if _spiral.is_completion_ceiling_exception(exc)
+                                else "errored"
+                            )
+                            log_spiral_redraw(
+                                phase="T0",
+                                pr_number=pr_number,
+                                turn=redraw_from_turn,
+                                outcome=redraw_outcome,
+                                log=gha_log,
+                                detail=f'"{exc!s:.120}"',
+                            )
+                            # Last resort. The payload has now spiralled
+                            # twice, so the model has shown that on THIS
+                            # draw its reasoning doesn't terminate. One
+                            # bounded write-up turn with reasoning
+                            # mechanically off — `request_limit=1` so it
+                            # cannot make an un-reasoned tool decision, and
+                            # seeded with the conclude-now directive so it
+                            # commits what it already worked out. Opt-in.
+                            if (
+                                redraw_outcome == "spiralled_again"
+                                and cfg is not None
+                                and cfg.spiral_degrade_thinking
+                            ):
+                                try:
+                                    degraded = await run_counted(
+                                        agent,
+                                        budget,
+                                        _spiral.build_recovery_leadin(
+                                            _spiral.extract_partial_reasoning(
+                                                messages,
+                                                char_cap=(
+                                                    cfg.spiral_recovery_reasoning_char_cap
+                                                ),
+                                            )
+                                        ),
+                                        message_history=prefix,
+                                        deps=deps,
+                                        model_settings=ModelSettings(
+                                            max_tokens=(
+                                                cfg.spiral_recovery_max_output_tokens
+                                            ),
+                                            temperature=0.2,
+                                            timeout=timeout_s,
+                                            **_merge_extra_bodies(
+                                                _no_thinking_extra_body(),
+                                                _reasoning_effort_extra_body(
+                                                    cfg.t0_reasoning_effort
+                                                ),
+                                            ),
+                                        ),
+                                        usage_limits=UsageLimits(request_limit=1),
+                                    )
+                                except Exception as degrade_exc:  # noqa: BLE001
+                                    log_spiral_redraw(
+                                        phase="T0",
+                                        pr_number=pr_number,
+                                        turn=redraw_from_turn,
+                                        outcome="degraded_failed",
+                                        log=gha_log,
+                                        detail=f'"{degrade_exc!s:.120}"',
+                                    )
+                                else:
+                                    result = degraded
+                                    concluded_by_recovery = True
+                                    _account(degraded)
+                                    try:
+                                        messages = list(degraded.all_messages())
+                                    except Exception:  # noqa: BLE001
+                                        pass
+                                    log_spiral_redraw(
+                                        phase="T0",
+                                        pr_number=pr_number,
+                                        turn=redraw_from_turn,
+                                        outcome="recovered_degraded",
+                                        log=gha_log,
+                                    )
+                        else:
+                            redraw_messages = list(redraw.all_messages())
+                            redraw_tools = _count_redraw_tools(redraw_messages)
+                            result = redraw
+                            _account(redraw)
+                            messages = redraw_messages
+                            log_spiral_redraw(
+                                phase="T0",
+                                pr_number=pr_number,
+                                turn=redraw_from_turn,
+                                outcome="recovered",
+                                log=gha_log,
+                                redraw_tool_calls=len(redraw_tools),
+                            )
     except Exception as exc:  # noqa: BLE001
         # If a wall_time / max_iterations trip already set the reason
         # inside the inner handler, preserve it — the framework's
@@ -1164,6 +1190,7 @@ async def deep_review_call(
     if (
         redraw_from_turn is not None
         and result is None
+        and early_terminated_reason is None
         and spiral_on
         and spiral_messages is None
     ):
@@ -1182,6 +1209,8 @@ async def deep_review_call(
     # to the existing `agent-loop-errored` soft-fail — no regression. This
     # runs only when the flag is on AND a spiral was detected, so the
     # flag-off / no-spiral paths are untouched.
+    # Why the run has no result for want of a committed answer.
+    spiral_failure: str | None = None
     if spiral_messages is not None and result is None:
         from cora.core import spiral as _spiral
 
@@ -1197,7 +1226,9 @@ async def deep_review_call(
         )
         try:
             async with agent:
-                recovery = await agent.run(
+                recovery = await run_counted(
+                    agent,
+                    budget,
                     leadin,
                     message_history=spiral_messages,
                     deps=deps,
@@ -1216,8 +1247,10 @@ async def deep_review_call(
                             ),
                         ),
                     ),
+                    usage_limits=UsageLimits(request_limit=1),
                 )
             result = recovery
+            concluded_by_recovery = True
             _account(recovery)
             try:
                 messages = list(recovery.all_messages())
@@ -1228,19 +1261,19 @@ async def deep_review_call(
                 f"deep mode spiral recovery failed (PR #{pr_number}) — "
                 f"falling back to soft-fail: {exc!r}"
             )
-            return (
-                "",
-                f"agent-loop-errored: spiral-recovery-failed {exc!r}",
-                tools_available,
-                messages,
-            )
+            spiral_failure = f"agent-loop-errored: spiral-recovery-failed {exc!r}"
 
     # Re-draw exhausted (and any bounded recovery declined or failed).
     # Fall back to whatever the spiralled turn managed to say: a review
     # truncated mid-sentence is what this path produced before the
     # re-draw existed, and it beats dropping the review entirely. Only a
     # thinking-only turn has nothing to salvage.
-    if redraw_from_turn is not None and result is None and early_terminated_reason is None:
+    if (
+        redraw_from_turn is not None
+        and result is None
+        and early_terminated_reason is None
+        and spiral_failure is None
+    ):
         from cora.core import spiral as _spiral
 
         salvage = _spiral.extract_final_text(messages)
@@ -1253,17 +1286,66 @@ async def deep_review_call(
                 f"deep mode re-draw did not recover (PR #{pr_number}) — "
                 f"posting the truncated turn ({len(salvage)} chars)"
             )
-            budget.output_incomplete = True
+            budget.mark_cut_short("reasoning_spiral")
             return salvage, None, tools_available, messages
-        return (
-            "",
-            "agent-loop-errored: spiral-redraw-exhausted",
-            tools_available,
-            messages,
-        )
+        spiral_failure = "agent-loop-errored: spiral-redraw-exhausted"
 
-    if early_terminated_reason is not None:
-        return "", early_terminated_reason, tools_available, messages
+    failed_reason = early_terminated_reason or spiral_failure
+    cut_cause = (
+        "max_iterations"
+        if failed_reason == "max_iterations"
+        else "reasoning_spiral"
+        if spiral_failure
+        else None
+    )
+    if cut_cause in force_verdict_on:
+        from cora.core import spiral as _spiral
+        from cora.core.continuation import _elicit_final_answer
+
+        history = (
+            _spiral.committed_prefix(messages) if spiral_failure else messages
+        )
+        body = ""
+        if not contract_armed or initial_tool_contract_satisfied(
+            history, gha_log=gha_log, pr_number=pr_number, phase="T0"
+        ):
+            try:
+                async with agent:
+                    body = await _elicit_final_answer(
+                        agent,
+                        messages=history,
+                        deps=deps,
+                        model_settings=ModelSettings(
+                            max_tokens=deep_max_tokens,
+                            temperature=0.2,
+                            timeout=timeout_s,
+                            tool_choice="none",
+                            **_merge_extra_bodies(
+                                _thinking_extra_body(
+                                    cfg.enable_thinking if cfg is not None else None
+                                ),
+                                _reasoning_effort_extra_body(
+                                    cfg.t0_reasoning_effort
+                                    if cfg is not None
+                                    else None
+                                ),
+                            ),
+                        ),
+                        budget=budget,
+                        fallback="unknown (no header or body model)",
+                        pr_number=pr_number,
+                        log=gha_log,
+                        phase="T0",
+                        deadline_monotonic=loop_deadline_monotonic,
+                    )
+            except Exception as exc:  # noqa: BLE001 — keep the loop's reason
+                gha_log(f"deep mode forced verdict failed: {exc!r}")
+        if body:
+            budget.mark_cut_short(cut_cause)
+            return body, cut_cause, tools_available, messages
+
+    if failed_reason is not None:
+        return "", failed_reason, tools_available, messages
 
     run_usage = resolve_run_usage(result)
 
@@ -1288,6 +1370,7 @@ async def deep_review_call(
         messages, gha_log=gha_log, pr_number=pr_number, phase="T0"
     ):
         return "", "required-tool-unhonored", tools_available, messages
+    budget.mark_if_unfinished(result, recovered=concluded_by_recovery)
     return body, None, tools_available, messages
 
 

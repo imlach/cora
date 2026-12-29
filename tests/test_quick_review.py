@@ -24,7 +24,7 @@ def test_quick_review_uses_configured_output_cap(monkeypatch):
             return FakeUsage()
 
     class FakeAgent:
-        async def run(self, prompt, *, deps, model_settings):
+        async def run(self, prompt, *, deps, model_settings, **_):
             captured["prompt"] = prompt
             captured["mode"] = deps.mode
             captured["max_tokens"] = model_settings["max_tokens"]
