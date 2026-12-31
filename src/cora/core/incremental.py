@@ -40,7 +40,7 @@ from cora.core.leak import _is_retracted
 STATE_SCHEMA = 1
 _MAX_FINDINGS = 100
 _FINDING_CHAR_CAP = 1_500
-_SUMMARY_CHAR_CAP = 4_000
+SUMMARY_CHAR_CAP = 16_000
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
@@ -127,7 +127,7 @@ def decode_state(blob: bytes, *, max_bytes: int) -> ReviewState:
             and len(state.findings) <= _MAX_FINDINGS
             and all(f.severity in ("blocker", "concern") for f in state.findings)
             and all(len(f.text) <= _FINDING_CHAR_CAP for f in state.findings)
-            and len(state.summary) <= _SUMMARY_CHAR_CAP
+            and len(state.summary) <= SUMMARY_CHAR_CAP
         )
     except Exception as exc:
         raise StateError("state-invalid") from exc

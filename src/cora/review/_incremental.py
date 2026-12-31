@@ -43,6 +43,7 @@ from typing import TypeVar
 from cora.core import config as _c
 from cora.core import pr_context as _prc
 from cora.core.incremental import (
+    SUMMARY_CHAR_CAP,
     Finding,
     ReviewState,
     StateError,
@@ -365,7 +366,7 @@ def _encode(run: ReviewRun, findings: tuple[Finding, ...], summary: str) -> byte
             model=run.model,
             fingerprint=_fingerprint(run),
             # Room for every round's `summary_of` under the default round limit.
-            summary=summary[:16_000],
+            summary=summary[:SUMMARY_CHAR_CAP],
         ),
         max_bytes=run.cfg.review_state_max_bytes,
     )
