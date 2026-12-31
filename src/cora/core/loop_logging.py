@@ -52,6 +52,13 @@ Events emitted (`event=…` label):
   `turn=…`, `outcome=…` (`recovered` / `spiralled_again` /
   `errored` / `cap_reached` / `skipped`). Emitted from the tier callers, which own
   the agent context the re-draw runs inside.
+- `runaway_retry` — the turn hit the completion ceiling with no answer and
+  was redone at another effort (`cora.core.runaway`). Adds `turn=…`,
+  `outcome=…` (`tool_call` / `answer` / `failed`), `effort=…` and the
+  tokens and cost of the discarded call. `model_response` for that turn
+  counts the tokens of both calls, but only the redo's cost.
+- `runaway_check` — a normal turn is about to check a review that such a
+  redo wrote. Just `turn=…`, the turn of the draft.
 - `spiral_detected` — streaming only. Reasoning deltas passed
   `thinking_budget_tokens` with no text or tool-call delta, so the
   call was aborted mid-flight. Adds `turn=…`, `thinking_tokens=…`,
@@ -335,6 +342,8 @@ def _log_tool_results(
     """
     from pydantic_ai.messages import RetryPromptPart, ToolReturnPart
 
+    from cora.core.spiral import RUNAWAY_CHECK_PROMPT
+
     for part in getattr(request, "parts", None) or []:
         if isinstance(part, ToolReturnPart):
             name = getattr(part, "tool_name", None) or "<unknown>"
@@ -352,6 +361,12 @@ def _log_tool_results(
                     )
                 continue
             kind = "failed_result"
+        elif getattr(part, "content", None) == RUNAWAY_CHECK_PROMPT:
+            _emit(
+                pr_number=pr_number, phase=phase, event="runaway_check",
+                log=log, turn=turn,
+            )
+            continue
         elif isinstance(part, RetryPromptPart):
             name = getattr(part, "tool_name", None) or "<unknown>"
             kind = "retry_prompt"
@@ -854,25 +869,43 @@ async def iter_with_turn_logging(
                 ),
             )
 
+            from cora.core import spiral as _spiral
+
+            redone = _spiral.runaway_retry(resp)
+            if redone is not None:
+                _emit(
+                    pr_number=pr_number,
+                    phase=phase,
+                    event="runaway_retry",
+                    log=log,
+                    turn=turn_counter[0],
+                    outcome=(
+                        "tool_call" if tool_calls
+                        else "answer" if text.strip()
+                        else "failed"
+                    ),
+                    effort=redone["effort"],
+                    discarded_in_tokens=redone["discarded_in_tokens"],
+                    discarded_out_tokens=redone["discarded_out_tokens"],
+                    **drain_billing(redone["discarded_id"]),
+                )
+
             # Uncommitted draw — the turn burned its completion ceiling
             # and produced nothing the loop can carry forward. Raise
             # before the refresher poll below: there is no point
             # gathering fresh context for a turn we're about to discard.
-            if verdict_probe is not None:
-                from cora.core import spiral as _spiral
-
-                if _spiral.is_uncommitted_draw(
-                    finish_reason=finish,
-                    tool_calls=tool_calls,
-                    text=text,
-                    has_verdict=verdict_probe,
-                ):
-                    raise ReasoningSpiralDetected(
-                        turn_counter[0],
-                        thinking_chars=thinking_chars,
-                        text_chars=text_chars,
-                        out_tokens=out_t,
-                    )
+            if verdict_probe is not None and _spiral.is_uncommitted_draw(
+                finish_reason=finish,
+                tool_calls=tool_calls,
+                text=text,
+                has_verdict=verdict_probe,
+            ):
+                raise ReasoningSpiralDetected(
+                    turn_counter[0],
+                    thinking_chars=thinking_chars,
+                    text_chars=text_chars,
+                    out_tokens=out_t,
+                )
 
             # Push-based context injection — runs after each model
             # response (CallToolsNode boundary, same as the wall-time

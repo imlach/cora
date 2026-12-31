@@ -212,6 +212,9 @@ class AgentConfig:
     require_initial_tool_call: bool = False
     provider_preferences: dict | None = None
 
+    # Redo a runaway turn once at this effort (`cora.core.runaway`). None = off.
+    runaway_retry_effort: str | None = None
+
 
 def first_successful_tool_name(messages: list) -> str | None:
     """Return the first successfully completed tool in a trajectory."""
@@ -423,6 +426,10 @@ def make_review_agent(config: AgentConfig, deps_type: type = Deps):
         ),
     )
     model = OpenAIChatModel(config.model_alias, provider=provider)
+    if config.runaway_retry_effort:
+        from cora.core.runaway import RunawayRetryModel, check_redone_answer
+
+        model = RunawayRetryModel(model, config.runaway_retry_effort)
 
     toolsets: list[Any] = []
     if config.mcp_servers:
@@ -450,7 +457,7 @@ def make_review_agent(config: AgentConfig, deps_type: type = Deps):
                 )
             toolsets.append(toolset)
 
-    return Agent(
+    agent = Agent(
         model,
         deps_type=deps_type,
         system_prompt=config.system_prompt,
@@ -465,3 +472,6 @@ def make_review_agent(config: AgentConfig, deps_type: type = Deps):
         tools=tuple(config.local_tools),
         toolsets=toolsets or None,
     )
+    if config.runaway_retry_effort:
+        agent.output_validator(check_redone_answer)
+    return agent

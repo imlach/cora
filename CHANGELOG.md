@@ -38,6 +38,10 @@ versions (e.g. `0.0.0.dev60+g257737d`).
   token-count diagnostics.
 
 ### Added
+- `CORA_RUNAWAY_RETRY_EFFORT` (off by default) redoes a turn that spent its
+  output limit thinking once, at another reasoning effort, and lets the review
+  go on with its tools and evidence. A review written by such a turn is checked
+  by a normal turn before it can approve.
 - **Incremental re-review across a rebase** (`CORA_INCREMENTAL_REBASE`,
   opt-in). After a rebase, force-push or base merge, the review covers the
   difference between the two commits for the files whose patch changed, with

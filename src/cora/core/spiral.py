@@ -34,6 +34,8 @@ longer terminal either: the tier dispatcher escalates it to T1 on the
 committed trajectory (`cfg.spiral_escalation`, default-ON), as it does a
 failed recovery. A tier with no successor writes a cut-short verdict with no
 tools before the soft-fail runs.
+Ahead of both, and opt-in, `cora.core.runaway` redoes the turn inside the
+model call at another reasoning effort, so these rungs only see its failures.
 The re-draw needs no exception at all — it fires on the response
 boundary, which also catches the truncated-prose case that never makes
 pydantic-ai raise.
@@ -52,6 +54,21 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from typing import Any
+
+# Set in `ModelResponse.metadata` on a turn `cora.core.runaway` redid.
+RUNAWAY_RETRY_KEY = "cora_runaway_retry"
+
+RUNAWAY_CHECK_PROMPT = (
+    "Treat the review above as a draft that nobody has checked. Compare its "
+    "findings and its verdict with the evidence in this conversation, and call "
+    "a tool if something is missing. Then write the complete final review in "
+    "the required output format. The verdict may stay the same or change."
+)
+
+
+def runaway_retry(response: Any) -> dict[str, Any] | None:
+    """What was discarded to get `response`, or None if it is a normal turn."""
+    return (getattr(response, "metadata", None) or {}).get(RUNAWAY_RETRY_KEY)
 
 
 def _part_kind(part: Any) -> str:
