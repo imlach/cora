@@ -127,15 +127,54 @@ def test_redo_that_runs_away_too_ends_as_before(script):
     assert any("outcome=failed" in ln for ln in lines)
 
 
-def test_forced_verdict_turn_is_redone_and_not_checked(script):
-    model = script(_tool_call(1), _tool_call(2), _tool_call(3), _spiral(), _text(PASS))
+@pytest.mark.parametrize("redo", [None, "none"], ids=["redo-off", "redo-on"])
+@pytest.mark.parametrize("run", [_t0, _t1])
+@pytest.mark.parametrize("last, body", [(_text(PASS), PASS), (_spiral(), "")])
+def test_forced_verdict_turn_keeps_its_own_retry(script, run, redo, last, body):
+    """The same two calls with the redo on or off, also if both run away."""
+    model = script(_tool_call(1), _tool_call(2), _tool_call(3), _spiral(), last)
+    budget = _budget()
+    cfg = _cfg(t1_reasoning_effort="low")
+    cfg.runaway_retry_effort = redo
+    extra = {"force_verdict_on": CAP} if run is _t0 else {}
+
+    result = run(budget, cfg=cfg, **extra)
+
+    assert result[:2] == (body, "max_iterations")
+    assert _efforts(model) == ["low"] * 4 + ["none"]
+    assert budget.cut_short == ("max_iterations" if body else None)
+
+
+def test_blocker_from_a_forced_verdict_turn_stands(script):
+    script(_tool_call(1), _tool_call(2), _tool_call(3), _spiral(), _text(BLOCKER))
     budget = _budget()
 
     body, reason, _tools, _messages = _t0(budget, cfg=_cfg(), force_verdict_on=CAP)
 
-    assert (body, reason) == (PASS, "max_iterations")
+    assert (body, reason) == (BLOCKER, "max_iterations")
     assert budget.cut_short == "max_iterations"
-    assert len(model.calls) == 5
+
+
+def test_a_call_is_not_redone_at_the_effort_it_had(script):
+    model = script(_spiral())
+    cfg = _cfg()
+    cfg.t0_reasoning_effort = "none"
+
+    assert _t0(_budget(), cfg=cfg)[0] == ""
+    assert _efforts(model) == ["none"]
+
+
+def test_no_progress_conclusion_is_redone_and_checked(script):
+    """It is tool-free too, but nothing else retries it."""
+    same = _tool_call(1)
+    model = script(same, same, same, _spiral(), _text(DRAFT), _text(PASS))
+    budget = _budget()
+
+    body = _t0(budget, cfg=_cfg(no_progress_tool_limit=2), max_iterations=9)[0]
+
+    assert (body, budget.cut_short) == (PASS, None)
+    assert _efforts(model) == ["low"] * 4 + ["none", "low"]
+    assert [c["verdict_turn"] for c in model.calls] == [False] * 3 + [True, True, False]
 
 
 @pytest.mark.parametrize(

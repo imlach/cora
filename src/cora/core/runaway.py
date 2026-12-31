@@ -22,7 +22,9 @@ marked (`spiral.RUNAWAY_RETRY_KEY`):
 A posted body that still comes from a redone turn is cut short
 (`Budget.mark_if_unfinished`) and cannot approve.
 
-Only whole calls are redone. A streamed call (`stream_detection`) passes
+A call is never redone at the effort it already had. The forced verdict turn
+(`continuation._elicit_final_answer`) has its own retry at another effort, so
+it runs `without_redo`. Only whole calls are redone. A streamed call (`stream_detection`) passes
 through. Imports pydantic_ai at the top, so import this module lazily.
 """
 
@@ -56,6 +58,10 @@ def with_reasoning_effort(settings, effort: str | None) -> dict:
     return settings
 
 
+def _effort(settings) -> str | None:
+    return ((settings or {}).get("extra_body") or {}).get("reasoning_effort")
+
+
 def _ran_away(response) -> bool:
     return spiral.is_uncommitted_draw(
         finish_reason=response.finish_reason,
@@ -75,7 +81,7 @@ class RunawayRetryModel(WrapperModel):
         first = await self.wrapped.request(
             messages, model_settings, model_request_parameters
         )
-        if not _ran_away(first):
+        if not _ran_away(first) or _effort(model_settings) == self.effort:
             return first
         redo = await self.wrapped.request(
             messages,
@@ -98,12 +104,17 @@ class RunawayRetryModel(WrapperModel):
         )
 
 
+def without_redo(agent) -> dict:
+    """`agent.run` arguments for a caller that retries a runaway turn itself."""
+    model = getattr(agent, "model", None)
+    return {"model": model.wrapped} if isinstance(model, RunawayRetryModel) else {}
+
+
 async def check_redone_answer(ctx, output: str) -> str:
     """Output validator: have a normal turn check a redone turn's review."""
     if spiral.runaway_retry(spiral._last_model_response(ctx.messages)) is None:
         return output
-    # Checked once already, or a forced verdict turn, which gets no further turn.
-    if ctx.retry or (ctx.model_settings or {}).get("tool_choice") == "none":
+    if ctx.retry:  # checked once already
         return output
     cfg = ctx.deps.cfg
     if has_blocker(output, cfg.verdict_glyphs, cfg.verdict_words):

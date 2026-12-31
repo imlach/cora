@@ -238,7 +238,7 @@ async def _elicit_final_answer(
     from pydantic_ai import UsageLimits
 
     from cora.core import spiral as _spiral
-    from cora.core.runaway import with_reasoning_effort
+    from cora.core.runaway import with_reasoning_effort, without_redo
 
     history = _reconcile_unprocessed_tool_calls(messages, log=log)
     cfg = getattr(deps, "cfg", None)
@@ -271,6 +271,7 @@ async def _elicit_final_answer(
                 deps=deps,
                 model_settings=settings,
                 usage_limits=UsageLimits(request_limit=1),
+                **without_redo(agent),
             )
         except Exception as exc:  # noqa: BLE001 — elicitation is best-effort
             log(
