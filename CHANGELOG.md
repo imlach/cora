@@ -8,6 +8,11 @@ versions (e.g. `0.0.0.dev60+g257737d`).
 
 ## [Unreleased]
 
+### Added
+- `CORA_REVIEW_STATE_URL` accepts a comma-separated list of the nodes of one
+  replicated store, tried in order, so a moving primary needs no proxy or
+  Sentinel client. A single URL behaves as before.
+
 ### Fixed
 - Cora now sends its caller name to every MCP tool that takes a `caller`
   argument, including the model's `web_fetch_doc` calls, which sent none. It

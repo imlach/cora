@@ -15,7 +15,8 @@ and never a failed one.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
 
 from cora.core import config as _c
 
@@ -73,7 +74,15 @@ class NullReviewStateStore(ReviewStateStore):
 
 
 class RedisReviewStateStore(ReviewStateStore):
-    """Redis-backed store. Uses only `GET` and `SET … EX`."""
+    """Redis-backed store. Uses only `GET` and `SET … EX`.
+
+    `url` may list several comma-separated addresses of one replicated
+    store. Each call tries them in order and moves on after any Redis
+    error: an unreachable node, or a read-only replica refusing a `SET`.
+    A `GET` takes the first answer, so it can be a replica's slightly old
+    state, which only costs review work. The addresses share `timeout_s`,
+    so trying all of them stays inside the engine's deadline.
+    """
 
     def __init__(
         self,
@@ -86,25 +95,44 @@ class RedisReviewStateStore(ReviewStateStore):
     ) -> None:
         import redis
         from redis.backoff import NoBackoff
+        from redis.exceptions import RedisError
         from redis.retry import Retry
 
         self._ttl_s = ttl_s
+        self._store_error = RedisError
+        addresses = [part.strip() for part in url.split(",") if part.strip()] or [url]
+        share = timeout_s / len(addresses)
         # The client's default retry policy would multiply the timeouts.
-        self._client = redis.Redis.from_url(
-            url,
-            username=username,
-            password=password,
-            socket_connect_timeout=timeout_s,
-            socket_timeout=timeout_s,
-            retry=Retry(NoBackoff(), 0),
-        )
+        self._clients = [
+            redis.Redis.from_url(
+                address,
+                username=username,
+                password=password,
+                socket_connect_timeout=share,
+                socket_timeout=share,
+                retry=Retry(NoBackoff(), 0),
+            )
+            for address in addresses
+        ]
+
+    def _first(self, call: Callable[[Any], Any]) -> Any:
+        """The first address that answers. The last one's error propagates."""
+        *others, last = self._clients
+        for client in others:
+            try:
+                return call(client)
+            except self._store_error:
+                continue
+        return call(last)
 
     @staticmethod
     def _key(repo: str, pr_number: str) -> str:
         return f"{KEY_PREFIX}{repo}:{pr_number}"
 
     def load(self, repo: str, pr_number: str) -> bytes | None:
-        return self._client.get(self._key(repo, pr_number))
+        key = self._key(repo, pr_number)
+        return self._first(lambda client: client.get(key))
 
     def save(self, repo: str, pr_number: str, blob: bytes) -> None:
-        self._client.set(self._key(repo, pr_number), blob, ex=self._ttl_s)
+        key = self._key(repo, pr_number)
+        self._first(lambda client: client.set(key, blob, ex=self._ttl_s))
