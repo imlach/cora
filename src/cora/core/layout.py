@@ -1,9 +1,10 @@
 """Layout of the posted review: what a person reads first, what is folded.
 
 The packaged prompts ask for a verdict line, a short opening, the findings and
-an optional `**Checked:**` list. The list is evidence, so the posted comment
-folds it, at the end of the review. It can also fold the tail of an opening
-that ran long (`summary_word_limit`, off by default).
+a `**Checked:**` list. A person skims what is above the list; the list is for
+the agent that fixes the findings (evidence, what was and was not checked). The
+posted comment folds it, at the end of the review. It can also fold the tail of
+an opening that ran long (`summary_word_limit`, off by default).
 
 Only the posted comment changes. Blocker detection, the verdict gates,
 incremental state, patch dispatch and `ReviewResult.body` keep the model's own
@@ -22,6 +23,7 @@ import re
 from cora.core.config import VERDICT_GLYPHS, VERDICT_WORDS
 from cora.core.leak import _verdict_line_re, parse_verdict_from_body
 
+FOLD_TITLE = "Evidence and checks (agents: open this)"
 _HEADING_RE = re.compile(r"\*\*Checked(?::\*\*|\*\*:)[ \t]*(.*)")
 _LIST_RE = re.compile(r"[ \t]*(?:[-*+]|\d+[.)])[ \t]")
 # An unindented line starting like this is not part of a Checked list.
@@ -172,6 +174,6 @@ def fold_detail(body: str, *, summary_word_limit: int = 0) -> str:
     if not folded:
         return body
     return (
-        f"{head.rstrip()}\n\n<details><summary>What was checked</summary>\n\n"
+        f"{head.rstrip()}\n\n<details><summary>{FOLD_TITLE}</summary>\n\n"
         f"{folded}\n\n</details>{tail}"
     )

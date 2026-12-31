@@ -364,7 +364,8 @@ def _encode(run: ReviewRun, findings: tuple[Finding, ...], summary: str) -> byte
             max_iterations=run.max_iterations,
             model=run.model,
             fingerprint=_fingerprint(run),
-            summary=summary[:4_000],
+            # Room for every round's `summary_of` under the default round limit.
+            summary=summary[:16_000],
         ),
         max_bytes=run.cfg.review_state_max_bytes,
     )

@@ -304,7 +304,7 @@ absent instead of retrying.
 | --- | --- |
 | `REVIEW_CHECK_RUN_NAME` | Name of the verdict check-run |
 | `REVIEW_USE_GITHUB_REVIEW` | Posts a first-class GitHub PR Review when set to `true` |
-| `CORA_SUMMARY_WORD_LIMIT` | Folds opening prose past about this many words into **What was checked** in the posted comment. `0` (default) leaves it. Findings are never folded, and nothing is deleted |
+| `CORA_SUMMARY_WORD_LIMIT` | Folds opening prose past about this many words into the **Evidence and checks** block of the posted comment. `0` (default) leaves it. Findings are never folded, and nothing is deleted |
 | `REVIEW_PROPOSE_PATCH_DISPATCH` | Enables validated patch-writing dispatch when set to `true` |
 | `AGENT_REVIEW_PATCH_ESCALATION` | Default-true patch-escalation verifier kill switch |
 | `CORA_GH_TOKEN` | Optional GitHub App installation token for App-attributed reporting and patch dispatch |

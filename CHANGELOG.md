@@ -11,10 +11,13 @@ versions (e.g. `0.0.0.dev60+g257737d`).
 ### Changed
 - The packaged prompts ask for a comment a person can read: one or two plain
   sentences, findings that say what goes wrong, when and what to do, then a
-  `**Checked:**` list. Notes that cannot go wrong are no longer asked for. The
-  posted comment folds that list under **What was checked**, also for your own
-  prompts if they write it. A list with a severity mark stays open.
-  `ReviewResult.body` keeps the model's text.
+  `**Checked:**` list for agents: the evidence for each finding, what was
+  checked, what was not, and later risks. Notes that cannot go wrong are no
+  longer asked for as findings. The posted comment folds the list under
+  **Evidence and checks**, also for your own prompts if they write it. A list
+  with a severity mark stays open. `ReviewResult.body` keeps the model's text.
+- Incremental re-review remembers more of that list: up to 3,000 characters a
+  round, beside the 1,000 for the opening, and 16,000 in all (was 4,000).
 - `CORA_SUMMARY_WORD_LIMIT` (off by default) also folds the tail of a long
   opening.
 

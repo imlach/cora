@@ -18,7 +18,7 @@ from cora.providers import GitHubReporter, Reporter
 OPENING = "Adds a retry to the upload. It is safe to merge."
 CONCERN = "- ⚠️ **Concern:** `a.py:4` — A slow upload is sent twice. Pass the request id."
 CHECKED = "- `retry()` is only called from `upload()`."
-FOLD = "<details><summary>What was checked</summary>"
+FOLD = "<details><summary>Evidence and checks (agents: open this)</summary>"
 
 
 def _review(verdict="🟡 minor", opening=OPENING, findings=CONCERN, checked=CHECKED):
@@ -185,6 +185,12 @@ def test_incremental_reads_findings_past_the_checked_list():
 def test_incremental_still_rejects_unlisted_findings():
     text = _review(verdict="", findings="", checked="- the upload is sent twice")
     assert parse_findings(text, clean=False) is None
+
+
+def test_long_evidence_is_kept_for_the_next_review():
+    checked = "\n".join(f"- Finding {n}: `a.py:{n}` " + "x" * 150 for n in range(1, 11))
+    kept = summary_of(_review(checked=checked))
+    assert OPENING in kept and "Finding 10: `a.py:10`" in kept
 
 
 def test_checked_heading_cannot_retract_a_blocker():

@@ -116,7 +116,10 @@ to merge.>
 - ℹ️ **Note:** `file:line` — <what goes wrong, when, what to do>
 
 **Checked:**
-- <one thing you verified, in one line>
+- Finding 1: <`file:line`, the exact name or value, how to confirm the fix>
+- <what you verified, with `file:line` or source>
+- Not checked: <what, and why>
+- Later risk: <harmless today, matters if the code changes>
 ```
 
 - **Opening:** no label, nothing about how you reviewed, and no function
@@ -124,7 +127,10 @@ to merge.>
 - **Findings:** one problem per bullet, in short sentences. List only what
   can go wrong today or what this change makes likely; a broken project
   rule counts. Omit the section when there is none.
-- **Checked:** optional, at most five bullets. It is folded away, so no
-  severity marks and nothing the reader must act on.
+- **Checked:** folded away; agents open it to fix the findings. Plain
+  facts, function and variable names welcome, about ten bullets of up to
+  two lines. Give each finding's evidence, in order. Always say what you
+  could not check (a cut diff, a failed tool). No severity marks: a
+  blocker or concern is never only here.
 
-Keep the whole response under ~300 words. Brevity is signal.
+Keep what comes before **Checked:** under ~200 words. Brevity is signal.

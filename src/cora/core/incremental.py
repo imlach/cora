@@ -237,11 +237,12 @@ def parse_findings(text: str, *, clean: bool) -> tuple[Finding, ...] | None:
 
 
 def summary_of(text: str) -> str:
-    """The prose before the findings, and what the review says it checked."""
+    """The prose before the findings, and what the review says it checked,
+    each with its own cap: the evidence list is the longer of the two."""
     main, checked = split_checked(text)
     severity, block = _blocks(main)[0]
     prose = "" if severity else block.partition("**Findings")[0]
-    return _one_line(f"{prose}\n{checked}", 1_000)
+    return f"{_one_line(prose, 1_000)} {_one_line(checked, 3_000)}".strip()
 
 
 # ── Delta ────────────────────────────────────────────────────────────
