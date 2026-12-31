@@ -95,6 +95,9 @@ class ReviewerConfig:
     # mapping lives in `cora.core.leak.verdict_to_review_event` (block →
     # REQUEST_CHANGES, else COMMENT; never a bot APPROVE).
     use_github_review: bool = _c.DEFAULT_USE_GITHUB_REVIEW
+    # Fold opening prose past about this many words into "What was checked"
+    # in the posted comment. 0 (default) leaves it. Nothing is deleted.
+    summary_word_limit: int = _c.SUMMARY_WORD_LIMIT
     # Consumed by `cora.core.leak`'s parse/compose helpers (and
     # `disagreement.resolve_disagreement`) via their keyword-only
     # `glyphs=` / `words=` parameters.
@@ -453,6 +456,7 @@ class ReviewerConfig:
             use_github_review=getbool(
                 "REVIEW_USE_GITHUB_REVIEW", _c.DEFAULT_USE_GITHUB_REVIEW
             ),
+            summary_word_limit=getint("CORA_SUMMARY_WORD_LIMIT", _c.SUMMARY_WORD_LIMIT),
             qdrant_url=get("QDRANT_URL", _c.DEFAULT_QDRANT_URL),
             tei_url=get("TEI_URL", _c.DEFAULT_TEI_URL),
             reranker_url=get("RERANKER_URL", _c.DEFAULT_RERANKER_URL),

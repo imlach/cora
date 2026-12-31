@@ -43,7 +43,7 @@ Three layers, from public to internal:
 3. **The engine** (`src/cora/core/`) — the review flow internals:
    - **Two modes**: `quick_review.py` (single LLM call, no tools) and `deep_review.py` (multi-turn Pydantic-AI agent loop with MCP tools + local repo tools). `agent.py` is the shared agent factory; `budget.py` does token/tool-call accounting; `prompt.py` assembles the initial prompt from `pr_context.py` + `retrieval.py` pre-pack.
    - **Escalation machinery**: `continuation.py` (T0→T1 continuation), `kv_continuation.py` (the trajectory-resume connector), `t2_dispatch.py` + `t2_second_opinion.py` + `disagreement.py` (second-opinion dispatch and verdict-disagreement resolution).
-   - **Output path**: `leak.py` strips reasoning-model leaks and parses the verdict; `patch_dispatch.py`/`propose_patch.py` handle the hybrid patch-suggestion dispatch; `comment.py`/`check_run.py`/`summary.py` are the GitHub side-effects (behind `Reporter`).
+   - **Output path**: `leak.py` strips reasoning-model leaks and parses the verdict; `layout.py` folds detail in the posted comment only; `patch_dispatch.py`/`propose_patch.py` handle the hybrid patch-suggestion dispatch; `comment.py`/`check_run.py`/`summary.py` are the GitHub side-effects (behind `Reporter`).
    - Default system prompts ship packaged in `src/cora/prompts/` (`deep.md`, `quick.md`); `ReviewerConfig.*_prompt_path` overrides with deployment-specific ones.
 
 Telemetry (`core/otel.py`) is opt-in via the `otel` extra and imported lazily — never make opentelemetry a hard import.

@@ -15,6 +15,9 @@ has none, so every rule below is testable on plain strings.
   must quote, and the line ranges, which decide whether a finding is about
   changed code. The quote proves that the code is new and where it is, not
   that it fixes the finding.
+- **Checked list.** The review's `**Checked:**` section (`core/layout.py`) is
+  not a finding; listed findings are read without it, and it is carried as
+  part of the prior conclusions.
 - **Rewritten history.** `changed_patch_paths` compares the PR's patch at the
   two commits and `content_diff` renders the difference between the two heads
   for those files. Anything a content diff cannot show raises `StateError`.
@@ -31,6 +34,7 @@ from dataclasses import asdict, dataclass, field, replace
 
 from cora.core.config import VERDICT_WORDS
 from cora.core.issue_context import neutralize_boundary_tags
+from cora.core.layout import split_checked
 from cora.core.leak import _is_retracted
 
 STATE_SCHEMA = 1
@@ -198,6 +202,11 @@ def parse_findings(text: str, *, clean: bool) -> tuple[Finding, ...] | None:
     them: anything else could be a blocker in a shape we do not know."""
     found: list[Finding] = []
     in_findings = False
+    # Trailing bullets would read as findings in an unknown shape. Drop the
+    # Checked list only where real findings show the format was followed.
+    main, checked = split_checked(text)
+    if checked and (clean or any(map(_FINDING_RE.match, main.split("\n")))):
+        text = main
     # Unbalanced fences pair up wrongly and can swallow a real finding.
     if any(
         re.search(r"🚨|\bblocker\b", f, re.IGNORECASE)
@@ -228,9 +237,11 @@ def parse_findings(text: str, *, clean: bool) -> tuple[Finding, ...] | None:
 
 
 def summary_of(text: str) -> str:
-    """The prose before the findings."""
-    severity, block = _blocks(text)[0]
-    return "" if severity else _one_line(block.partition("**Findings")[0], 1_000)
+    """The prose before the findings, and what the review says it checked."""
+    main, checked = split_checked(text)
+    severity, block = _blocks(main)[0]
+    prose = "" if severity else block.partition("**Findings")[0]
+    return _one_line(f"{prose}\n{checked}", 1_000)
 
 
 # ── Delta ────────────────────────────────────────────────────────────

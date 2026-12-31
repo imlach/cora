@@ -8,6 +8,16 @@ versions (e.g. `0.0.0.dev60+g257737d`).
 
 ## [Unreleased]
 
+### Changed
+- The packaged prompts ask for a comment a person can read: one or two plain
+  sentences, findings that say what goes wrong, when and what to do, then a
+  `**Checked:**` list. Notes that cannot go wrong are no longer asked for. The
+  posted comment folds that list under **What was checked**, also for your own
+  prompts if they write it. A list with a severity mark stays open.
+  `ReviewResult.body` keeps the model's text.
+- `CORA_SUMMARY_WORD_LIMIT` (off by default) also folds the tail of a long
+  opening.
+
 ### Fixed
 - **BREAKING CHANGE:** A review that did not finish can no longer approve: one
   written after the iteration cap or a reasoning spiral, produced by spiral

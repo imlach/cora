@@ -201,6 +201,7 @@ class Reporter(ABC):
                 check_run_name=cfg.check_run_name,
                 use_github_review=cfg.use_github_review,
                 verdict_words=cfg.verdict_words,
+                summary_word_limit=cfg.summary_word_limit,
             )
         return NullReporter()
 
@@ -264,6 +265,7 @@ class GitHubReporter(Reporter):
         check_run_name: str | None = None,
         use_github_review: bool = False,
         verdict_words: tuple[str, str, str] | None = None,
+        summary_word_limit: int = 0,
     ) -> None:
         self.repo = repo
         self.pr_number = pr_number
@@ -282,6 +284,7 @@ class GitHubReporter(Reporter):
         # Verdict vocabulary for the verdict→event map (None → the
         # engine default, so a custom `words` set maps the same way).
         self.verdict_words = verdict_words
+        self.summary_word_limit = summary_word_limit
         self._check_id: str | None = None
         self._check_done = False
         # Placeholder-comment lifecycle, for `progress_open` — set when
@@ -420,6 +423,7 @@ class GitHubReporter(Reporter):
             automerge_paused=result.pause_automerge,
             reasoning_stripped_chars=result.reasoning_stripped_chars,
             started_at=self.started_at,
+            summary_word_limit=self.summary_word_limit,
         )
         if self.use_github_review:
             # File a first-class PR Review. The verdict→event
