@@ -4,7 +4,8 @@
 run page shows a structured timeline alongside the check run + PR
 comment. `make_review_comment` assembles the final body posted (or
 edited) onto the PR — wraps the model's verdict-bearing markdown in the
-v2 marker + run-profile footer (tokens, wall, backend, deeplinks).
+v2 marker + run-profile footer (tokens, wall, backend, deeplinks), with
+verification detail folded by `core/layout.py`.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from cora.core.budget import Budget
 from cora.core.check_run import _grafana_drilldown_url, _workflow_run_url
 from cora.core.comment import _fmt_ts
 from cora.core.config import COMMENT_MARKER
+from cora.core.layout import fold_detail
 from cora.core.leak import parse_verdict_from_body
 
 try:
@@ -83,6 +85,7 @@ def make_review_comment(
     automerge_paused: bool = False,
     reasoning_stripped_chars: int = 0,
     started_at: datetime | None = None,
+    summary_word_limit: int = 0,
 ) -> str:
     # Backend resolution (the concrete backend LiteLLM picked for the
     # requested alias) lives in the
@@ -200,7 +203,9 @@ def make_review_comment(
     # body is the model's stream output; even when the model uses
     # backtick code spans correctly, the chunk before the first
     # backtick can contain raw tag substrings that swallow lines.
-    safe_body = escape_think_tags(body)
+    safe_body = escape_think_tags(
+        fold_detail(body, summary_word_limit=summary_word_limit)
+    )
     return (
         f"{COMMENT_MARKER}\n"
         f"## cora review\n\n"

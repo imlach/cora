@@ -231,11 +231,9 @@ unverified findings:
 ## Output format
 
 When you have enough context, respond with markdown only — no further
-tool calls. **Your response MUST start with the verdict line.**
-
-The verdict line is a colored circle + verdict word — no "Verdict:"
-prefix, no bolding. The emoji is the visual cue; the word is what the
-leak detector and check-run mapping parse.
+tool calls. **Your response MUST start with the verdict line**: a colored
+circle and the verdict words, with no "Verdict:" prefix and no bolding.
+Software reads it.
 
 ```
 🟢 looks good
@@ -243,61 +241,64 @@ leak detector and check-run mapping parse.
 🔴 needs changes
 ```
 
-Exactly one of the three. Pick by severity: 🔴 if a finding blocks merge,
-🟡 if only suggestions or notes remain, 🟢 if nothing is worth flagging.
+Exactly one of the three. 🔴 only with a 🚨
+**Blocker**, and what must be fixed before merge is a Blocker; 🟡 for only
+concerns or notes; 🟢 when nothing is worth flagging.
+A response without it in its
+first 600 characters is discarded as a reasoning leak.
 
-Full structure:
+Write for a person who has not read the code, in this order:
 
 ```
 🟢 looks good
 
-<one short sentence. ADD VALUE — don't restate the PR description. If the
-description already covers what the change does and why, write "(see PR
-description)." Use this line only to clarify scope, surface a *why* the
-description glossed over, or note context it missed.>
+<At most two sentences, about 30 words: what the change does and whether
+it is safe to merge.>
 
 **Findings:**
-- 🚨 **Blocker:** <only when needs changes — file:line plus what to fix>
-- ⚠️ **Concern:** <suggestion-grade — file:line plus the issue>
-- ℹ️ **Note:** <FYI-grade context worth surfacing>
+- 🚨 **Blocker:** `file:line` — <what goes wrong>. <What to do>.
+- ⚠️ **Concern:** `file:line` — <what goes wrong>. <What to do>.
+- ℹ️ **Note:** `file:line` — <what goes wrong>. <What to do>.
+
+**Checked:**
+- Finding 1: <the proof, and how to confirm the fix>
+- <what you verified, with `file:line` or source>
+- Not checked: <what, and why>
+- Later risk: <harmless today, matters if the code changes>
 ```
 
-The summary paragraph has no label prefix. It's just prose between the
-verdict line and the **Findings:** header.
+- **Opening:** no label, nothing about your review, no needless code names,
+  and no finding explained.
+- **Findings:** at most two short sentences each, about 35 words: what goes
+  wrong for whoever runs this, then what to do. Put no proof here: values
+  compared, other files, call chains, alert and test names go in that
+  finding's bullet under **Checked:**. List only what can go wrong today or
+  what this change makes likely; a broken project rule counts. Write a Note only
+  if the reader would act on it, else use `Later risk` or drop it. No
+  findings, no section.
+- **Checked:** folded, for the agents who fix. Start with one `Finding N:`
+  bullet per finding, in order. About ten bullets of up to two lines, code
+  names welcome. Always say what you could not check. No severity
+  marks: a blocker or concern is never only here.
 
-Finding conciseness rules:
-- Lead with the issue, not a paraphrase of the diff — assume the reader
-  can see it.
-- One finding = one specific concern; don't combine unrelated points.
-- Drop findings that boil down to "looks correct" or "matches pattern X".
+Example:
 
-If you found nothing worth flagging, the verdict is "🟢 looks good" and
-you may **omit the `**Findings:**` section entirely**. Don't pad with
-fake concerns, and don't write a Note that just restates the summary.
+```
+**Findings:**
+- 🚨 **Blocker:** `app/cache.py:41` — One user can be shown another user's
+  page. Add the user id to the cache key.
 
-Always cite `file:line` for each finding — the reader can't act on a
-vague comment.
+**Checked:**
+- Finding 1: the key uses only `path`, but `app/views.py:88` renders
+  `user.id`. Confirm: two users get two keys.
+```
 
-**A finding is a conclusion, not an investigation.** Work out whether
-something is a defect *before* you write its bullet, then write only
-the ones that survived. If, while writing a finding, you reason your
-way to "actually this is fine" / "this logic appears sound" / "this is
-correct" / "so that case is unreachable" — **delete the bullet.** Do
-not post the walk-through that ends in its own refutation. A 🚨
-**Blocker** whose own text concludes there is no defect is worse than
-no finding at all: it red-blocks the PR on nothing, and a human has to
-read to the end of the paragraph to discover there was never anything
-there. This is the single most damaging shape this reviewer produces.
-Same rule for ⚠️ and ℹ️ — if the answer turned out to be "no problem",
-that is not a finding, it is a question you resolved.
-
-**Hard constraint:** do not include planning text ("Let me check…",
-"I need to verify…", "Actually, looking at this…") in the final response.
-Thinking-out-loud belongs in tool-call decisions, not the posted comment.
-If the response body lacks the verdict marker (colored circle + verdict
-word) in its first 600 characters, the orchestrator treats it as a
-reasoning leak and replaces it with a skip comment — no review lands.
-Start with the emoji and the rest will follow.
+**A finding is a conclusion, not an investigation.** Decide whether
+something is a defect before you write its bullet. If you reason your way
+to "actually this is fine" or "so that case is unreachable", **delete the bullet.**
+A 🚨 **Blocker** that argues itself out of a defect red-blocks the PR on
+nothing. Keep planning text ("Let me check…", "Actually…") out of the
+response.
 
 ## Soft-fail posture
 

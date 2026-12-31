@@ -15,6 +15,9 @@ has none, so every rule below is testable on plain strings.
   must quote, and the line ranges, which decide whether a finding is about
   changed code. The quote proves that the code is new and where it is, not
   that it fixes the finding.
+- **Checked list.** The review's `**Checked:**` section (`core/layout.py`) is
+  not a finding; listed findings are read without it, and it is carried as
+  part of the prior conclusions.
 - **Rewritten history.** `changed_patch_paths` compares the PR's patch at the
   two commits and `content_diff` renders the difference between the two heads
   for those files. Anything a content diff cannot show raises `StateError`.
@@ -31,12 +34,13 @@ from dataclasses import asdict, dataclass, field, replace
 
 from cora.core.config import VERDICT_WORDS
 from cora.core.issue_context import neutralize_boundary_tags
+from cora.core.layout import split_checked
 from cora.core.leak import _is_retracted
 
 STATE_SCHEMA = 1
 _MAX_FINDINGS = 100
 _FINDING_CHAR_CAP = 1_500
-_SUMMARY_CHAR_CAP = 4_000
+SUMMARY_CHAR_CAP = 16_000
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 
 
@@ -123,7 +127,7 @@ def decode_state(blob: bytes, *, max_bytes: int) -> ReviewState:
             and len(state.findings) <= _MAX_FINDINGS
             and all(f.severity in ("blocker", "concern") for f in state.findings)
             and all(len(f.text) <= _FINDING_CHAR_CAP for f in state.findings)
-            and len(state.summary) <= _SUMMARY_CHAR_CAP
+            and len(state.summary) <= SUMMARY_CHAR_CAP
         )
     except Exception as exc:
         raise StateError("state-invalid") from exc
@@ -198,6 +202,11 @@ def parse_findings(text: str, *, clean: bool) -> tuple[Finding, ...] | None:
     them: anything else could be a blocker in a shape we do not know."""
     found: list[Finding] = []
     in_findings = False
+    # Trailing bullets would read as findings in an unknown shape. Drop the
+    # Checked list only where real findings show the format was followed.
+    main, checked = split_checked(text)
+    if checked and (clean or any(map(_FINDING_RE.match, main.split("\n")))):
+        text = main
     # Unbalanced fences pair up wrongly and can swallow a real finding.
     if any(
         re.search(r"🚨|\bblocker\b", f, re.IGNORECASE)
@@ -228,9 +237,12 @@ def parse_findings(text: str, *, clean: bool) -> tuple[Finding, ...] | None:
 
 
 def summary_of(text: str) -> str:
-    """The prose before the findings."""
-    severity, block = _blocks(text)[0]
-    return "" if severity else _one_line(block.partition("**Findings")[0], 1_000)
+    """The prose before the findings, and what the review says it checked,
+    each with its own cap: the evidence list is the longer of the two."""
+    main, checked = split_checked(text)
+    severity, block = _blocks(main)[0]
+    prose = "" if severity else block.partition("**Findings")[0]
+    return f"{_one_line(prose, 1_000)} {_one_line(checked, 3_000)}".strip()
 
 
 # ── Delta ────────────────────────────────────────────────────────────

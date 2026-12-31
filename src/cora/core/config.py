@@ -462,6 +462,9 @@ CI_VERDICT_GATE_ENABLED = True
 # automerge decision; this stops the verdict line disagreeing with it.
 # Default-on kill switch, same typo-safe shape as the toggles above.
 RETRACTION_VERDICT_GATE_ENABLED = True
+# Words of opening prose the posted comment keeps before the rest is folded
+# (`cora.core.layout`). 0 leaves the opening as written.
+SUMMARY_WORD_LIMIT = 0
 # Include PASSING check names in the initial prompt's CI block, not just
 # failing ones (cora #44). Withholding them made an all-green PR the
 # reviewer's blindest case: `gather_ci_context` returned None when
