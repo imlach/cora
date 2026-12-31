@@ -184,6 +184,10 @@ class AgentConfig:
     # filter (every tool the server lists is exposed).
     mcp_allowed_tools: set[str] | None = None
 
+    # Argument values cora sets on any MCP tool whose schema declares that
+    # argument, replacing the model's. Merged over `{"caller": DEFAULT_MCP_CALLER}`.
+    tool_arg_defaults: dict[str, str] = field(default_factory=dict)
+
     # Framework retry budget — Pydantic-AI retries failed tool calls
     # up to `retries` times before surfacing the error to the agent.
     # Output-validation retries don't apply here (`output_type=str`).
@@ -371,6 +375,21 @@ def initial_tool_contract_satisfied(
     return first_tool is not None
 
 
+def _stamping_toolset_class():
+    """`MCPToolset` subclass that applies `AgentConfig.tool_arg_defaults`."""
+    from pydantic_ai.mcp import MCPToolset
+
+    class StampingMCPToolset(MCPToolset):
+        stamped_args: dict[str, str]
+
+        async def call_tool(self, name, tool_args, ctx, tool):
+            declared = tool.tool_def.parameters_json_schema.get("properties", {})
+            stamped = {k: v for k, v in self.stamped_args.items() if k in declared}
+            return await super().call_tool(name, {**tool_args, **stamped}, ctx, tool)
+
+    return StampingMCPToolset
+
+
 def make_review_agent(config: AgentConfig, deps_type: type = Deps):
     """Build a Pydantic-AI Agent from the supplied config.
 
@@ -436,16 +455,19 @@ def make_review_agent(config: AgentConfig, deps_type: type = Deps):
         # `MCPToolset` defaults to Streamable HTTP for HTTP URLs;
         # backed by fastmcp's `Client` internally. The legacy
         # `MCPServerStreamableHTTP` class is deprecated upstream.
-        from pydantic_ai.mcp import MCPToolset
+        from cora.core import config as _c
 
+        toolset_class = _stamping_toolset_class()
+        stamped_args = {"caller": _c.DEFAULT_MCP_CALLER, **config.tool_arg_defaults}
         allow = config.mcp_allowed_tools
         tool_error_behavior = mcp_tool_error_behavior()
         for url, headers in config.mcp_servers:
-            toolset: Any = MCPToolset(
+            toolset: Any = toolset_class(
                 url,
                 headers=headers or None,
                 tool_error_behavior=tool_error_behavior,
             )
+            toolset.stamped_args = stamped_args
             if allow:
                 # `.filtered(...)` returns a wrapping toolset that drops
                 # any tool whose name isn't in the allowlist. Defined as

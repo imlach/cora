@@ -57,6 +57,8 @@ class ReviewerConfig:
     mcp_actions_url: str | None = None
     mcp_actions_token: str | None = None
     web_fetch_gate_url: str | None = None
+    # Sent as `caller` to every MCP tool that takes one (`CORA_MCP_CALLER`).
+    mcp_caller: str = _c.DEFAULT_MCP_CALLER
     # Generic extra MCP sessions (env `MCP_SERVERS`, a JSON array) —
     # appended onto the three named slots above; see
     # `cora.core.mcp_sessions.parse_mcp_servers_env` for the schema and
@@ -444,6 +446,7 @@ class ReviewerConfig:
             mcp_actions_url=get("MCP_ACTIONS_URL"),
             mcp_actions_token=get("MCP_ACTIONS_TOKEN"),
             web_fetch_gate_url=get("WEB_FETCH_GATE_URL"),
+            mcp_caller=get("CORA_MCP_CALLER", _c.DEFAULT_MCP_CALLER),
             mcp_servers=mcp_servers,
             extra_tools=extra_tools,
             check_run_name=get("REVIEW_CHECK_RUN_NAME", _c.CHECK_RUN_NAME),

@@ -154,9 +154,7 @@ class T2SecondOpinion(SecondOpinionProvider):
             | set(cfg.web_tools)
             | set(cfg.local_repo_tools)
             | set(cfg.extra_tools),
-            tool_arg_defaults={
-                "web_fetch_doc": {"caller": "cora"},
-            },
+            tool_arg_defaults={"caller": cfg.mcp_caller},
             max_iterations=t2_max_iters,
             gha_log=iter_log,
             cfg=cfg,

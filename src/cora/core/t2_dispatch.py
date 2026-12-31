@@ -26,7 +26,7 @@ look at manually — but no cloud call fires.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from cora.core.disagreement import Resolution
 
@@ -57,7 +57,7 @@ async def call_t2_alt_reviewer(
     # straight through to `deep_review_call`; see `cora.core.mcp_sessions`.
     extra_sessions: Sequence[McpServerSpec] = (),
     allowed_tools: set[str],
-    tool_arg_defaults: dict[str, dict[str, Any]] | None = None,
+    tool_arg_defaults: dict[str, str] | None = None,
     max_iterations: int = 8,
     gha_log: Callable[[str], None] = print,
     # The run's ReviewerConfig — forwarded to `deep_review_call` so the

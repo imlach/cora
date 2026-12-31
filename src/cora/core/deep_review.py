@@ -152,7 +152,7 @@ def _make_verdict_probe(cfg: ReviewerConfig | None) -> Callable[[str], bool]:
 
 
 def _make_pydantic_ai_local_tools(
-    tool_arg_defaults: dict[str, dict[str, Any]] | None,
+    tool_arg_defaults: dict[str, str] | None,
     *,
     git_provider: GitProvider | None = None,
     repo: str | None = None,
@@ -170,11 +170,9 @@ def _make_pydantic_ai_local_tools(
 
     `git_provider` defaults to `LocalGitProvider` (the in-CI checkout); a
     caller — eventually `run_review` from config — can inject another
-    backend. `tool_arg_defaults` flows through here so a future caller can
-    stamp e.g. `caller="cora"` onto a tool's args without the
-    model needing to set it. Today `web_fetch_doc` is the only consumer of
-    that pattern and it lives on the MCP side — so the hook is currently a
-    no-op, reserved for when a local tool needs the same treatment.
+    backend. `tool_arg_defaults` (e.g. `caller`) is applied to MCP tools
+    by `make_review_agent`; no local tool takes such an argument, so it is
+    unused here.
 
     `read_issue` is registered only when `repo` is set (deep mode always
     has one) AND `"read_issue"` is in `cfg.local_issue_tools` (default:
@@ -187,7 +185,7 @@ def _make_pydantic_ai_local_tools(
     from cora.providers.git import LocalGitProvider
 
     provider: GitProvider = git_provider if git_provider is not None else LocalGitProvider()
-    _ = tool_arg_defaults  # reserved; see docstring
+    _ = tool_arg_defaults  # MCP-only; see docstring
 
     # Duplicate-call guard, scoped to this review (the factory is called
     # once per run). A model stuck re-issuing the byte-identical call —
@@ -424,8 +422,8 @@ async def deep_review_call(
     extra_sessions: Sequence[McpServerSpec] = (),
     # Allowlist filter applied to MCP toolsets.
     allowed_tools: set[str],
-    # Tool-arg defaults (e.g. {"web_fetch_doc": {"caller": "cora"}}).
-    tool_arg_defaults: dict[str, dict[str, Any]] | None = None,
+    # MCP argument values cora sets itself (e.g. {"caller": "my-bot"}).
+    tool_arg_defaults: dict[str, str] | None = None,
     # Iteration cap. Mirrors `MAX_TOOL_ITERATIONS` env var.
     max_iterations: int = _DEFAULT_REQUEST_LIMIT,
     # Monotonic-clock deadline (from `time.monotonic()`). When set,
@@ -586,6 +584,7 @@ async def deep_review_call(
         system_prompt=system_prompt,
         mcp_servers=mcp_servers,
         mcp_allowed_tools=mcp_allowed_for_filter,
+        tool_arg_defaults=tool_arg_defaults or {},
         local_tools=_make_pydantic_ai_local_tools(
             tool_arg_defaults, git_provider=git_provider, repo=repo, cfg=cfg
         ),

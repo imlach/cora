@@ -303,7 +303,7 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
         | set(cfg.local_repo_tools)
         | set(cfg.extra_tools)
     )
-    tool_arg_defaults = {"web_fetch_doc": {"caller": "cora"}}
+    tool_arg_defaults = {"caller": cfg.mcp_caller}
 
     # Classifier-large-diff: `cfg.skip_t0` (the workflow's
     # AGENT_REVIEW_SKIP_T0 mode-step output) bypasses T0 and jumps
