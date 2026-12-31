@@ -706,6 +706,9 @@ CONCLUSION_REASONING_EFFORT: str | None = None
 # Effort for the one retry of a verdict turn that hit the completion ceiling.
 # "none" turns reasoning off where the backend supports it. None: no retry.
 CONCLUSION_RETRY_REASONING_EFFORT: str | None = "none"
+# Effort for one redo of a turn that hit the completion ceiling with no answer
+# (`cora.core.runaway`). None: no redo.
+RUNAWAY_RETRY_EFFORT: str | None = None
 NO_PROGRESS_EVIDENCE_LIMIT = 0
 
 # ── Incremental re-review (see review/_incremental.py) ───────────────

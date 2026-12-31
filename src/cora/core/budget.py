@@ -116,8 +116,9 @@ class Budget:
 
     def mark_if_unfinished(self, run, *, recovered: bool = False) -> None:
         """For a body `run` returned: it did not finish if it took a
-        conclude-now recovery turn, or its answer hit the output limit."""
-        if recovered:
+        conclude-now recovery turn, a redone runaway turn wrote it, or its
+        answer hit the output limit."""
+        if recovered or _written_by_redone_turn(run):
             self.mark_cut_short("reasoning_spiral")
         elif _hit_output_limit(run):
             self.mark_cut_short("output_limit")
@@ -254,6 +255,16 @@ def _hit_output_limit(run) -> bool:
     except Exception:  # noqa: BLE001 — a run that never produced messages
         return False
     return str(getattr(last, "finish_reason", None) or "").lower() == "length"
+
+
+def _written_by_redone_turn(run) -> bool:
+    """True if `run`'s last model response is a redone runaway turn."""
+    try:
+        from cora.core.spiral import _last_model_response, runaway_retry
+
+        return runaway_retry(_last_model_response(run.all_messages())) is not None
+    except Exception:  # noqa: BLE001 — a run that never produced messages
+        return False
 
 
 async def run_counted(agent, budget: Budget, prompt, **kwargs):

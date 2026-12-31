@@ -238,6 +238,7 @@ async def _elicit_final_answer(
     from pydantic_ai import UsageLimits
 
     from cora.core import spiral as _spiral
+    from cora.core.runaway import with_reasoning_effort, without_redo
 
     history = _reconcile_unprocessed_tool_calls(messages, log=log)
     cfg = getattr(deps, "cfg", None)
@@ -260,16 +261,7 @@ async def _elicit_final_answer(
         ):
             log(f"{event} outcome=skipped reason=deadline_passed")
             break
-        settings = dict(model_settings or {})
-        extra = dict(base_extra)
-        if effort:
-            extra["reasoning_effort"] = effort
-        if effort == "none" and "chat_template_kwargs" in extra:
-            extra["chat_template_kwargs"] = {
-                **extra["chat_template_kwargs"], "enable_thinking": False,
-            }
-        if extra:
-            settings["extra_body"] = extra
+        settings = with_reasoning_effort(model_settings, effort)
         try:
             run = await run_counted(
                 agent,
@@ -279,6 +271,7 @@ async def _elicit_final_answer(
                 deps=deps,
                 model_settings=settings,
                 usage_limits=UsageLimits(request_limit=1),
+                **without_redo(agent),
             )
         except Exception as exc:  # noqa: BLE001 — elicitation is best-effort
             log(
@@ -444,6 +437,7 @@ async def continue_on_t1(
     )
     config = AgentConfig(
         provider_preferences=cfg.openrouter_provider_preferences if cfg is not None else None,
+        runaway_retry_effort=cfg.runaway_retry_effort if cfg is not None else None,
         endpoint_base_url=endpoint_base_url,
         api_key=llm_gateway_key,
         model_alias=t1_model_alias,

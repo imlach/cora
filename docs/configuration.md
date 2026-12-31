@@ -50,6 +50,7 @@ for the Anthropic/Bedrock topology.
 | `AGENT_REVIEW_SPIRAL_DEGRADE_THINKING` | `true` allows ONE bounded write-up turn with reasoning disabled after a payload has spiralled twice. Off by default — it costs review quality, so it is an explicit operator choice. The review it writes is cut short |
 | `CORA_CONCLUSION_REASONING_EFFORT` | `reasoning_effort` for the tool-free verdict turn. Unset keeps the tier's effort |
 | `CORA_CONCLUSION_RETRY_REASONING_EFFORT` | Effort for the one retry when that turn spends its whole output budget reasoning (default `none`, which turns reasoning off where the backend supports it) |
+| `CORA_RUNAWAY_RETRY_EFFORT` | Redo a turn once, with the same messages, when it hits the completion ceiling with no tool call and no text, at this `reasoning_effort`. `none` turns reasoning off where the backend supports it. Later turns keep their normal effort. If the redone turn writes a review, a normal turn checks it before it can pass; a blocker stands. Unset (default) means no redo. Not used for streamed calls, for a call already at this effort, or for the forced verdict turn, which has `CORA_CONCLUSION_RETRY_REASONING_EFFORT` |
 | `AGENT_REVIEW_SESSION_HEADER` | Opaque per-review value sent as `x-review-session` on every model call. The client half of gateway session affinity: a gateway that hashes on it keeps one review's turns on one replica, so the prefix cache the early turns warmed still serves the later ones. Unset sends no header |
 
 ## Cut-short Reviews
