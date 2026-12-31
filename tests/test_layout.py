@@ -203,9 +203,9 @@ def test_checked_heading_cannot_retract_a_blocker():
 
 @pytest.mark.parametrize("mode", ["deep", "quick"])
 def test_packaged_prompts_ask_for_the_layout_the_engine_reads(mode):
-    example = load_system_prompt(None, mode=mode).split("```")[-2].strip()
-    assert example.startswith("🟢 looks good")
-    assert "**Findings:**" in example
-    main, checked = split_checked(example)
+    blocks = [b.strip() for b in load_system_prompt(None, mode=mode).split("```")[1::2]]
+    template = next(b for b in blocks if b.startswith("🟢 looks good\n\n<"))
+    assert "**Findings:**" in template
+    main, checked = split_checked(template)
     assert checked and "**Checked:**" not in main
     assert len(parse_findings(main.partition("\n")[2], clean=False)) == 2

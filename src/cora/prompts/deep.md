@@ -241,40 +241,57 @@ Software reads it.
 🔴 needs changes
 ```
 
-Exactly one of the three: 🔴 if a finding blocks merge, 🟡 if only
-concerns or notes remain, 🟢 if nothing is worth flagging. A response
-without it in its first 600 characters is discarded as a reasoning leak.
+Exactly one of the three. 🔴 only with a 🚨
+**Blocker**, and what must be fixed before merge is a Blocker; 🟡 for only
+concerns or notes; 🟢 when nothing is worth flagging.
+A response without it in its
+first 600 characters is discarded as a reasoning leak.
 
 Write for a person who has not read the code, in this order:
 
 ```
 🟢 looks good
 
-<One or two plain sentences: what the change does and whether it is safe
-to merge.>
+<At most two sentences, about 30 words: what the change does and whether
+it is safe to merge.>
 
 **Findings:**
-- 🚨 **Blocker:** `file:line` — <what goes wrong, when, what to do>
-- ⚠️ **Concern:** `file:line` — <what goes wrong, when, what to do>
-- ℹ️ **Note:** `file:line` — <what goes wrong, when, what to do>
+- 🚨 **Blocker:** `file:line` — <what goes wrong>. <What to do>.
+- ⚠️ **Concern:** `file:line` — <what goes wrong>. <What to do>.
+- ℹ️ **Note:** `file:line` — <what goes wrong>. <What to do>.
 
 **Checked:**
-- Finding 1: <`file:line`, the exact name or value, how to confirm the fix>
+- Finding 1: <the proof, and how to confirm the fix>
 - <what you verified, with `file:line` or source>
 - Not checked: <what, and why>
 - Later risk: <harmless today, matters if the code changes>
 ```
 
-- **Opening:** no label, nothing about how you reviewed, and no function
-  or variable names unless the reader needs them.
-- **Findings:** one problem per bullet, in short sentences. List only what
-  can go wrong today or what this change makes likely; a broken project
-  rule counts. Omit the section when there is none.
-- **Checked:** folded away; agents open it to fix the findings. Plain
-  facts, function and variable names welcome, about ten bullets of up to
-  two lines. Give each finding's evidence, in order. Always say what you
-  could not check (a cut diff, a failed tool). No severity marks: a
-  blocker or concern is never only here.
+- **Opening:** no label, nothing about your review, no needless code names,
+  and no finding explained.
+- **Findings:** at most two short sentences each, about 35 words: what goes
+  wrong for whoever runs this, then what to do. Put no proof here: values
+  compared, other files, call chains, alert and test names go in that
+  finding's bullet under **Checked:**. List only what can go wrong today or
+  what this change makes likely; a broken project rule counts. Write a Note only
+  if the reader would act on it, else use `Later risk` or drop it. No
+  findings, no section.
+- **Checked:** folded, for the agents who fix. Start with one `Finding N:`
+  bullet per finding, in order. About ten bullets of up to two lines, code
+  names welcome. Always say what you could not check. No severity
+  marks: a blocker or concern is never only here.
+
+Example:
+
+```
+**Findings:**
+- 🚨 **Blocker:** `app/cache.py:41` — One user can be shown another user's
+  page. Add the user id to the cache key.
+
+**Checked:**
+- Finding 1: the key uses only `path`, but `app/views.py:88` renders
+  `user.id`. Confirm: two users get two keys.
+```
 
 **A finding is a conclusion, not an investigation.** Decide whether
 something is a defect before you write its bullet. If you reason your way
