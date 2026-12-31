@@ -681,6 +681,10 @@ WEB_TOOLS = {
     "web_fetch_doc",
 }
 
+# Name cora gives as the `caller` argument of any MCP tool that declares
+# one, so a gate can attribute the call.
+DEFAULT_MCP_CALLER = "agentic-pr-review"
+
 # Union exposed to the agent loop — the loop routes each name to its
 # local handler (LOCAL_REPO_TOOLS, LOCAL_ISSUE_TOOLS) or whichever MCP
 # session registered it (everything else).

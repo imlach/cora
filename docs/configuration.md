@@ -250,6 +250,7 @@ Deep review can attach MCP servers and expose tool subsets.
 | `MCP_ACTIONS_URL` | Actions MCP server URL |
 | `MCP_ACTIONS_TOKEN` | Token for the actions MCP server. Unset **skips** the actions session entirely (not even a connection attempt) rather than connecting tokenless |
 | `WEB_FETCH_GATE_URL` | Fetch-gate endpoint for controlled web context |
+| `CORA_MCP_CALLER` | Name sent as `caller` to every MCP tool that takes that argument, replacing any value the model wrote. Default `agentic-pr-review` |
 | `MCP_SERVERS` | JSON array of extra MCP sessions beyond the three named slots above — see [Generic extra MCP sessions](#generic-extra-mcp-sessions-mcp_servers) below |
 | `AGENT_REVIEW_EXTRA_TOOLS` | CSV of tool names to admit through the MCP allow-set filter, for tools served by an `MCP_SERVERS` session. Extends (never replaces) the built-in allow-sets; local tool names still win any name collision |
 | `REVIEWER_BROADEN_TOOLS` | No-op (accepted for compatibility) — the validate-any-claim tool framing is the default now |

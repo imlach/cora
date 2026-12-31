@@ -31,6 +31,8 @@ from typing import TYPE_CHECKING, Any
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
+from cora.core.config import DEFAULT_MCP_CALLER
+
 if TYPE_CHECKING:
     from cora.config import ReviewerConfig
 
@@ -88,7 +90,7 @@ async def fetch_release_notes(
     web_fetch_url: str,
     release_url: str,
     *,
-    caller: str = "cora-prefetch",
+    caller: str | None = None,
     cfg: ReviewerConfig | None = None,
 ) -> dict[str, Any] | None:
     """Open a brief MCP session to the web-fetch-gate, call
@@ -123,6 +125,8 @@ async def fetch_release_notes(
         web_fetch_url = resolve_web_fetch_url(cfg)
     if not web_fetch_url or not release_url:
         return None
+    if caller is None:
+        caller = cfg.mcp_caller if cfg is not None else DEFAULT_MCP_CALLER
 
     async def _do_fetch() -> Any:
         async with contextlib.AsyncExitStack() as stack:

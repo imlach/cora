@@ -29,7 +29,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from cora.config import ReviewerConfig
@@ -322,7 +322,7 @@ async def continue_on_t1(
     # `deep_review_call`; see `cora.core.mcp_sessions`.
     extra_sessions: Sequence[McpServerSpec] = (),
     allowed_tools: set[str],
-    tool_arg_defaults: dict[str, dict[str, Any]] | None = None,
+    tool_arg_defaults: dict[str, str] | None = None,
     # T1 gets a tighter iteration cap than T0 because the trajectory
     # is already half-spent — we're deepening, not re-exploring.
     max_iterations: int = 6,
@@ -444,6 +444,7 @@ async def continue_on_t1(
         system_prompt=system_prompt,
         mcp_servers=mcp_servers,
         mcp_allowed_tools=mcp_allowed_for_filter,
+        tool_arg_defaults=tool_arg_defaults or {},
         local_tools=_make_pydantic_ai_local_tools(
             tool_arg_defaults, git_provider=git_provider
         ),

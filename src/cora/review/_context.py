@@ -244,7 +244,9 @@ async def assemble_context(run: ReviewRun) -> ReviewResult | None:
         candidate_url = extract_release_url(metadata.get("body") or "")
         if web_fetch_url and candidate_url:
             try:
-                result = await fetch_release_notes(web_fetch_url, candidate_url)
+                result = await fetch_release_notes(
+                    web_fetch_url, candidate_url, cfg=cfg
+                )
             except Exception as exc:  # noqa: BLE001
                 print(f"::warning::release-notes pre-fetch errored: {exc}")
                 result = None

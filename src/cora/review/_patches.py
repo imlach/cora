@@ -237,9 +237,7 @@ async def dispatch_patches(run: ReviewRun) -> None:
                             | set(cfg.web_tools)
                             | set(cfg.local_repo_tools)
                             | set(cfg.extra_tools),
-                            tool_arg_defaults={
-                                "web_fetch_doc": {"caller": "cora"},
-                            },
+                            tool_arg_defaults={"caller": cfg.mcp_caller},
                             max_iterations=t2_max_iters_esc,
                             gha_log=run.iter_log,
                             cfg=cfg,

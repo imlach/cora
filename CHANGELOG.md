@@ -9,6 +9,11 @@ versions (e.g. `0.0.0.dev60+g257737d`).
 ## [Unreleased]
 
 ### Fixed
+- Cora now sends its caller name to every MCP tool that takes a `caller`
+  argument, including the model's `web_fetch_doc` calls, which sent none. It
+  replaces any value the model writes. The default is `agentic-pr-review`
+  (before: `cora-prefetch` for the release-notes pre-fetch); set
+  `CORA_MCP_CALLER` to change it.
 - **BREAKING CHANGE:** A review that did not finish can no longer approve: one
   written after the iteration cap or a reasoning spiral, produced by spiral
   recovery or degraded thinking, or cut off at the output limit. It concludes
