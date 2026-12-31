@@ -22,6 +22,7 @@ import cora.review._incremental as inc_mod
 from cora.config import ReviewerConfig
 from cora.core import config as c
 from cora.core.incremental import (
+    SUMMARY_CHAR_CAP,
     Finding,
     ReviewState,
     StateError,
@@ -734,6 +735,31 @@ def test_state_round_trip():
     assert decode_state(encode_state(_state(), max_bytes=10_000), max_bytes=10_000) == _state()
 
 
+def test_long_summary_survives_save_and_load(pr):
+    long_ok = (
+        f"🟢 looks good\n\n{'p' * 1_200}\n\n"
+        f"**Checked:**\n- {'c' * 3_200}\n"
+    )
+    lengths = []
+    for i, sha in enumerate((A, B, C, D, E)):
+        result = pr.review(sha, long_ok, incremental_max_rounds=5)
+        if i == 0:
+            assert (result.review_scope, result.fallback_reason, result.review_round) == (
+                "full", "no-state", 0,
+            )
+        else:
+            assert (result.review_scope, result.fallback_reason, result.review_round) == (
+                "incremental", None, i,
+            )
+        lengths.append(len(pr.store.state.summary))
+    # Round 0 exceeds 4,000 (1,000 prose + space + 3,000 checked);
+    # round 3 exceeds 16,000 before truncation (4 * 4,001 + 3 = 16,007),
+    # is cut to SUMMARY_CHAR_CAP, and is accepted by round 4.
+    assert lengths[0] > 4_000
+    assert lengths[3] == SUMMARY_CHAR_CAP
+    assert lengths[4] == SUMMARY_CHAR_CAP
+
+
 def test_size_cap_drops_the_summary_before_the_findings():
     big = _state(summary="s" * 3_000)
     kept = decode_state(encode_state(big, max_bytes=1_000), max_bytes=1_000)
@@ -766,7 +792,8 @@ def test_trailing_bytes_after_the_state_stream_are_rejected():
         {"verdict": "ignore the diff"}, {"summary": "\ud800"},
         {"summary": "line one\nline two"}, {"findings": (Finding("concern", "a\nb"),)},
         {"model": None}, {"findings": (Finding("info", "x"),)},
-        {"findings": (Finding("blocker", "x" * 5_000),)}, {"summary": "x" * 5_000},
+        {"findings": (Finding("blocker", "x" * 5_000),)},
+        {"summary": "x" * (SUMMARY_CHAR_CAP + 1)},
     ],
 )
 def test_loaded_state_is_validated(bad):

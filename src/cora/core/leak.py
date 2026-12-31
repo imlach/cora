@@ -270,15 +270,17 @@ def _verdict_blocker_re(glyph: str, word: str) -> re.Pattern[str]:
 
 
 # Where one 🚨 Blocker bullet's "own text" ends, for retraction scanning:
-# the next top-level/nested list item, or a blank-line paragraph break, or
-# end of body. Deliberately generous about what still counts as the SAME
+# the next top-level/nested list item, a blank-line paragraph break, the
+# `**Checked:**` heading, or end of body. Deliberately generous about what still counts as the SAME
 # bullet (wrapped continuation lines with no leading `-`/`*`/`1.` are kept
 # in scope, so a retraction on a wrapped second line is still found) and
 # conservative about what starts a NEW one — so prose the model writes
 # after the findings list (e.g. a closing "I have no actual blockers."
 # paragraph) never leaks into a bullet's scope, and one bullet's
 # retraction never bleeds into a sibling bullet's.
-_BLOCKER_BULLET_BOUNDARY_RE = re.compile(r"\n[ \t]*(?:[-*]\s|\d+[.)]\s)|\n[ \t]*\n")
+_BLOCKER_BULLET_BOUNDARY_RE = re.compile(
+    r"\n[ \t]*(?:[-*]\s|\d+[.)]\s)|\n[ \t]*\n|\n(?=\*\*Checked)"
+)
 
 
 def _blocker_bullet_spans(review_text: str) -> list[str]:
