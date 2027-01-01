@@ -443,20 +443,24 @@ def content_diff(path: str, before: str | None, after: str | None) -> str:
 
 _ACCOUNT_RE = re.compile(r"[^A-Za-z]*F(\d+)\b(.*)")
 _RESOLVED_RE = re.compile(
-    r"[ \t*]*(?:\((?:blocker|concern|note)\))?[ \t:*—–-]*resolved\**[ \t]*(?:[—–:]|-(?=\s)|$)",
+    r"[ \t*]*(?:\((?:blocker|concern|note)\))?[ \t:*—–-]*resolved\**[ \t]*(?:[—–:]|\.(?=\s|$)|-(?=\s)|$)",
     re.IGNORECASE,
 )
+# "open", or "resolved" in any other form, near the start of the line.
+_VERDICT_WORD_RE = re.compile(r"[^.;`]{0,30}?(?:open\b|resolved)", re.IGNORECASE)
 _ACCOUNT_HEADING_RE = re.compile(r"^\W*Prior findings\W*$", re.IGNORECASE)
 
-Account = dict[int, list[tuple[bool, str]]]
+Account = dict[int, list[tuple[bool | None, str]]]
 
 
-def take_account(text: str, count: int) -> tuple[str, Account]:
+def take_account(text: str, count: int, raw: list[str] | None = None) -> tuple[str, Account]:
     """Remove the account of findings 1 to `count` and return it as
     `{number: [(resolved, detail), …]}`. Every unquoted line that starts with
-    a finding number is a claim. It says "resolved" only when that bare word is
-    followed by a dash, a colon or nothing; any other wording leaves the
-    finding open. Fenced and block-quoted text is quotation, never a claim."""
+    a finding number is a claim. It says "resolved" (True) only when that bare
+    word is followed by a dash, a colon, a full stop or nothing. It says open
+    (False) when it uses "open", or "resolved" in any other form. Otherwise it
+    says neither (None). Fenced and block-quoted text is quotation, never a
+    claim. `raw`, if given, collects the claim lines as written."""
     account: Account = {}
     kept: list[str] = []
     claim: list[str] | None = None
@@ -474,6 +478,8 @@ def take_account(text: str, count: int) -> tuple[str, Account]:
             elif (m := _ACCOUNT_RE.match(line)) and 1 <= int(m[1]) <= count:
                 claim = [m[2]]
                 claims.append((int(m[1]), claim))
+                if raw is not None:
+                    raw.append(line)
             elif claim and line[:1].isspace() and line.strip() and not _FINDING_RE.match(line):
                 claim.append(line)
             else:
@@ -482,11 +488,12 @@ def take_account(text: str, count: int) -> tuple[str, Account]:
                     kept.append(line)
     for number, lines in claims:
         resolved = _RESOLVED_RE.match(lines[0])
+        verdict = True if resolved else False if _VERDICT_WORD_RE.match(lines[0]) else None
         detail = "\n".join(lines)[resolved.end() if resolved else 0 :]
         # Without the siren, quoted text cannot read as a live blocker.
         detail = _one_line(detail.replace("🚨", "")).lstrip(" :*—–-")
         detail = re.sub(r"^(?:still )?open\b[ :*—–-]*", "", detail, flags=re.IGNORECASE)
-        account.setdefault(number, []).append((bool(resolved), detail))
+        account.setdefault(number, []).append((verdict, detail))
     return "\n".join(kept), account
 
 

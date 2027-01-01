@@ -27,6 +27,10 @@ versions (e.g. `0.0.0.dev60+g257737d`).
   opening.
 
 ### Fixed
+- Incremental re-review: for each earlier finding, a line that says resolved
+  or open now decides, and other lines that start with its number are ignored.
+  An open line always wins. `resolved.` counts as resolved. A blocker still
+  needs its quoted line. The raw lines are logged as `carried_claim`.
 - Cora now sends its caller name to every MCP tool that takes a `caller`
   argument, including the model's `web_fetch_doc` calls, which sent none. It
   replaces any value the model writes. The default is `agentic-pr-review`
