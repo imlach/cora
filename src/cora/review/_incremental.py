@@ -239,9 +239,13 @@ def _settle(run: ReviewRun, base: ReviewState) -> tuple[str, list[Finding]]:
     Returns the model's own review text and the findings that stay open."""
     delta = parse_delta(run.delta_raw)
     count = len(base.findings)
-    text, account = take_account(_split_verdict(run.body_to_post), count)
+    raw: list[str] = []
+    text, account = take_account(_split_verdict(run.body_to_post), count, raw)
     # An agreeing second opinion is not in the body, but its claims count.
-    _, second = take_account(run.second_opinion_result.body or "", count)
+    _, second = take_account(run.second_opinion_result.body or "", count, raw)
+    # As written, so that a wrong outcome can be traced to its wording.
+    for line in raw[:40]:
+        run.iter_log(f"agent_review carried_claim pr_number={run.pr_number} line={json.dumps(line[:300])}")
     for number, claims in second.items():
         account.setdefault(number, []).extend(claims)
     text, dropped = drop_unchanged_code_findings(text, delta)
@@ -250,6 +254,8 @@ def _settle(run: ReviewRun, base: ReviewState) -> tuple[str, list[Finding]]:
     open_lines, resolved_lines = [], []
     for number, finding in enumerate(base.findings, 1):
         claims = account.get(number, [])
+        # A line that says resolved or open decides. Other lines then do not count.
+        claims = [c for c in claims if c[0] is not None] or claims
         reasons = [detail for resolved, detail in claims if not resolved]
         proven = finding.severity != "blocker" or any(
             proves_resolution(finding.text, detail, delta) for _, detail in claims

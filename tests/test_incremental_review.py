@@ -200,6 +200,28 @@ def test_carried_blocker_blocks_until_resolved_with_evidence(pr, account):
     assert [f.severity for f in pr.store.state.findings] == ["blocker"]
 
 
+@pytest.mark.parametrize(
+    ("account", "closed"),
+    [
+        (f"- F1: resolved — {FIX}", True),
+        # A later line that says neither does not undo an explicit one.
+        (f"- F1: resolved — {FIX}\n- F1: the handler now reads with a default", True),
+        (f"- F1: resolved. {FIX}", True),
+        ("- F1: withdrawn — the finding was wrong", False),
+        # Still open in fact, with no verdict word.
+        ("- F1: the handler still raises KeyError", False),
+        (f"- F1: resolved — {FIX}\n- F1: open — another path still raises", False),
+        # The quote must be on the line that says resolved.
+        (f"- F1: resolved — fixed\n- F1: see {FIX}", False),
+    ],
+)
+def test_only_an_explicit_line_decides_a_finding(pr, account, closed):
+    pr.review(A, RED)
+    result = pr.review(B, f"🟢 looks good\n\nFine.\n\n**Prior findings:**\n{account}\n- F2: resolved — ok\n")
+    assert result.verdict == ("looks good" if closed else "needs changes")
+    assert [f.severity for f in pr.store.state.findings] == ([] if closed else ["blocker"])
+
+
 def test_carried_blocker_survives_the_ci_and_retraction_gates(pr, monkeypatch):
     import cora.review._ci_gate as ci_mod
 
@@ -835,6 +857,10 @@ def test_take_account_removes_only_the_account():
     rest, account = take_account(body, 2)
     assert account == {1: [(True, "x wrapped")], 2: [(False, "y")]}
     assert take_account("F3 is a key", 2) == ("F3 is a key", {})
+    raw: list[str] = []
+    lines = "- F1: resolved.\n- F1: withdrawn\n- F1: unresolved"
+    assert [v for v, _ in take_account(lines, 1, raw)[1][1]] == [True, None, False]
+    assert raw == lines.split("\n")
     assert "F1" not in rest and "Prior findings" not in rest
     assert "Summary." in rest and "**Concern:** a.py:1 z" in rest
 
