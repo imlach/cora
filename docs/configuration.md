@@ -48,6 +48,9 @@ for the Anthropic/Bedrock topology.
 | `AGENT_REVIEW_STALL_TIMEOUT_S` | Inter-delta silence that counts as a stall (default 30). Streaming only |
 | `AGENT_REVIEW_THINKING_BUDGET_TOKENS` | Reasoning deltas one turn may stream before it must commit to text or a tool call (default 16000). Streaming only |
 | `AGENT_REVIEW_SPIRAL_DEGRADE_THINKING` | `true` allows ONE bounded write-up turn with reasoning disabled after a payload has spiralled twice. Off by default — it costs review quality, so it is an explicit operator choice. The review it writes is cut short |
+| `CORA_WRAP_UP_CALLS` | In the last tier, tell the model once to finish when this many model calls are left. It decides when to stop, and a review it finishes in time is a complete one. `0` (default) is off |
+| `CORA_WRAP_UP_SECONDS` | The same notice when this many seconds of the tier's wall time are left. `0` (default) is off |
+| `CORA_FINAL_ANSWER_RESERVE_S` | Wall time the last deep tier keeps back for the forced verdict turn, at most a third of the tier's window; `30` is a reasonable value. It comes out of the existing limit, and a wall-time hit then also gets the verdict turn. `0` (default) is off |
 | `CORA_CONCLUSION_REASONING_EFFORT` | `reasoning_effort` for the tool-free verdict turn. Unset keeps the tier's effort |
 | `CORA_CONCLUSION_RETRY_REASONING_EFFORT` | Effort for the one retry when that turn spends its whole output budget reasoning (default `none`, which turns reasoning off where the backend supports it) |
 | `CORA_RUNAWAY_RETRY_EFFORT` | Redo a turn once, with the same messages, when it hits the completion ceiling with no tool call and no text, at this `reasoning_effort`. `none` turns reasoning off where the backend supports it. Later turns keep their normal effort. If the redone turn writes a review, a normal turn checks it before it can pass; a blocker stands. Unset (default) means no redo. Not used for streamed calls, for a call already at this effort, or for the forced verdict turn, which has `CORA_CONCLUSION_RETRY_REASONING_EFFORT` |
@@ -57,9 +60,12 @@ for the Anthropic/Bedrock topology.
 
 A review is cut short when the run behind it did not finish:
 
-- a deep review ran out of turns or the model's reasoning did not finish, and no
+- a deep review ran out of turns, or the model's reasoning did not finish, and no
   later tier picks it up. cora then spends one more turn with no tools and writes
-  the review from the evidence gathered.
+  the review from the evidence gathered. With `CORA_FINAL_ANSWER_RESERVE_S` set,
+  the same follows a wall-time hit.
+- the model kept answering with neither text nor a tool call. The same tool-free
+  turn follows, in either tier.
 - a spiral recovery or degraded-thinking turn wrote it.
 - the answer hit the output limit, in quick or deep mode.
 - the formatting retry, which adds a missing verdict line, hit that limit or
@@ -69,10 +75,10 @@ Such a review is marked "Review cut short" and never approves. A blocker
 verdict stays; any other verdict is removed, and no patch is proposed. A later
 tier that fails or is cut short does not replace an earlier blocker. The check
 concludes `failure` and `ReviewResult.cut_short` names the cause:
-`max_iterations`, `reasoning_spiral`, `output_limit` or `partial_rewrite`. A
-forced verdict and a cut-short T1 review also report the cause as
-`terminated_reason`; a wrapper that retries on it should include the first
-three.
+`max_iterations`, `wall_time`, `empty_answer`, `reasoning_spiral`,
+`output_limit` or `partial_rewrite`. A forced verdict and a cut-short T1 review
+also report the cause as `terminated_reason`; a wrapper that retries on it
+should include all but `partial_rewrite`.
 
 A second opinion that did not finish does not cut the review short. It is never
 adopted and never agrees with a patch. A blocker in it still makes the verdict

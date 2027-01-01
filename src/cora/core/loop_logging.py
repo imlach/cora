@@ -69,6 +69,12 @@ Events emitted (`event=…` label):
   `spiral_detected` is a model generating hard, `stall_detected` is a
   wire that stopped. A whole-call timeout cannot tell them apart, and
   reported both as the same `per_call_timeout`.
+- `wrap_up_notice` — the model was told it is close to the limit
+  (`wrap_up_calls` / `wrap_up_seconds`, once per tier). Adds `turn=…`,
+  `trigger=…` (`calls` / `time`), `calls_left=…`, `seconds_left=…`.
+- `answer_reserve` / `empty_answer` — emitted from the tier callers: time
+  held back for the forced verdict (`reserve_s=…`, `window_s=…`), and a
+  loop that died on empty answers before that verdict (`turn=…`).
 - `continuation_start` — T1 picked up T0's wall-hit. Adds
   `prior_messages=…`, `prior_text_chars=…`, `prior_tool_calls=…`,
   `request_limit=…`. Emitted from `continuation.py` rather than
@@ -95,6 +101,7 @@ from collections.abc import Callable
 from typing import Any
 
 from cora.core.litellm_capture import drain_billing
+from cora.core.spiral import wrap_up_notice
 
 # `(line: str) -> None` — written by the caller's combined-emit
 # wrapper that prints to GHA + pushes to Loki.
@@ -455,6 +462,15 @@ async def iter_with_turn_logging(
     # `tool_error` / `tool_recovered` events fire either way. None (the
     # default) keeps triage callers and tests unchanged.
     tool_error_counter: dict[str, int] | None = None,
+    # Wrap-up notice (`spiral.wrap_up_notice`), sent once when at most
+    # `wrap_up_calls` of `request_limit` model calls, or `wrap_up_seconds`
+    # of the loop deadline, are left. 0 / None disarms a trigger.
+    request_limit: int | None = None,
+    wrap_up_calls: int = 0,
+    wrap_up_seconds: float = 0,
+    # An answer already given when the deadline passes is kept, not raised
+    # away. Set with an answer reserve.
+    keep_late_answer: bool = False,
 ):
     """Drive `agent_run` node-by-node and emit per-turn log lines.
 
@@ -550,6 +566,53 @@ async def iter_with_turn_logging(
     # (which is the natural carrier of the tool-returns + next user
     # turn). The pending state lives across `__anext__` calls.
     pending_injection: str | None = None
+    model_requests = 0
+    wrap_up_sent = False
+    # Set once the model has answered without asking for a tool. What is left
+    # is bookkeeping, so with `keep_late_answer` the deadline spares it.
+    answered = False
+
+    def _add_wrap_up(request: Any, *, turn: int) -> bool:
+        """Graft the notice onto `request` if a trigger has tripped."""
+        parts_field = getattr(request, "parts", None)
+        if request_limit is None or not isinstance(parts_field, list):
+            return False
+        calls_left = request_limit - model_requests
+        seconds_left = (
+            None
+            if _current_deadline is None
+            else max(0, int(_current_deadline - time.monotonic()))
+        )
+        if calls_left < 1:
+            return False
+        if calls_left <= wrap_up_calls:
+            trigger = "calls"
+        elif (
+            wrap_up_seconds > 0
+            and seconds_left is not None
+            and seconds_left <= wrap_up_seconds
+        ):
+            trigger = "time"
+        else:
+            return False
+        parts_field.append(
+            UserPromptPart(
+                content=wrap_up_notice(
+                    calls_left, seconds_left if trigger == "time" else None
+                )
+            )
+        )
+        _emit(
+            pr_number=pr_number,
+            phase=phase,
+            event="wrap_up_notice",
+            log=log,
+            turn=turn,
+            trigger=trigger,
+            calls_left=calls_left,
+            seconds_left="none" if seconds_left is None else seconds_left,
+        )
+        return True
 
     def _can_stream(node: Any) -> bool:
         """Streaming needs both halves of the surface: a node that can
@@ -649,7 +712,7 @@ async def iter_with_turn_logging(
                     )
 
     while True:
-        if _current_deadline is not None:
+        if _current_deadline is not None and not (keep_late_answer and answered):
             now = time.monotonic()
             if now >= _current_deadline:
                 raise WallTimeExceeded(overshoot_s=now - _current_deadline)
@@ -681,6 +744,13 @@ async def iter_with_turn_logging(
         except StopAsyncIteration:
             break
         last_was_model_request = isinstance(node, ModelRequestNode)
+        if last_was_model_request:
+            answered = False
+        elif isinstance(node, CallToolsNode):
+            parts = getattr(getattr(node, "model_response", None), "parts", ()) or ()
+            answered = any(
+                isinstance(p, TextPart) and p.content.strip() for p in parts
+            ) and not any(isinstance(p, ToolCallPart) for p in parts)
         if isinstance(node, ModelRequestNode):
             # This request carries the tool results for the turn that
             # just ended, so it reports under that turn number — the
@@ -751,6 +821,11 @@ async def iter_with_turn_logging(
                 # means the injection has nowhere to go and we drop
                 # it rather than holding it indefinitely.
                 pending_injection = None
+            if not wrap_up_sent:
+                wrap_up_sent = _add_wrap_up(
+                    getattr(node, "request", None), turn=turn_counter[0] + 1
+                )
+            model_requests += 1
             turn_counter[0] += 1
             turn_start[turn_counter[0]] = time.monotonic()
             _emit(

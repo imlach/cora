@@ -249,6 +249,30 @@ def test_all_three_legacy_slots_plus_extras_compose_in_order():
 # ── open_mcp_sessions ───────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _no_retry_pause(monkeypatch):
+    monkeypatch.setattr("cora.core.mcp_sessions.REQUIRED_RETRY_PAUSE_S", 0)
+
+
+def test_required_server_gets_one_more_attempt():
+    answers = iter([False, True])
+    lines: list[str] = []
+
+    async def probe(url, headers, name, log):
+        return next(answers)
+
+    sessions = [McpServerSpec(name="mcp", url="https://mcp.example/mcp", required=True)]
+    toolsets, opened = asyncio.run(
+        open_mcp_sessions(sessions, probe=probe, log=lines.append)
+    )
+
+    assert opened == {"mcp": True}
+    assert len(toolsets) == 1
+    assert lines == [
+        "agent_review iter event=mcp_connect_retry server=mcp outcome=connected"
+    ]
+
+
 def _probe_ok(ok_names: set[str]):
     async def _probe(url, headers, name, log):
         return name in ok_names
@@ -280,7 +304,7 @@ def test_required_failure_short_circuits_before_later_optional_sessions():
     ]
     result = asyncio.run(open_mcp_sessions(sessions, probe=probe, log=lambda _l: None))
     assert result is None
-    assert probed == ["mcp"]
+    assert probed == ["mcp", "mcp"]
 
 
 def test_optional_probe_failure_drops_it_and_continues():

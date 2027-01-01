@@ -171,6 +171,7 @@ def test_configured_but_unreachable_still_fails_loudly(monkeypatch):
     async def _probe(*a, **k):
         return False
 
+    monkeypatch.setattr("cora.core.mcp_sessions.REQUIRED_RETRY_PAUSE_S", 0)
     _wire(monkeypatch, probe=_probe)
     body, reason, _tools, _ = _run_deep("https://mcp.example/mcp")
     assert body == ""
@@ -294,6 +295,7 @@ def test_deep_review_call_required_extra_session_failure_fails_the_review(monkey
     async def _probe(url, headers, name, log):
         return False
 
+    monkeypatch.setattr("cora.core.mcp_sessions.REQUIRED_RETRY_PAUSE_S", 0)
     _wire(monkeypatch, probe=_probe)
 
     from cora.core.budget import Budget

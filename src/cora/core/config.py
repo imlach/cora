@@ -717,6 +717,14 @@ CONCLUSION_RETRY_REASONING_EFFORT: str | None = "none"
 # (`cora.core.runaway`). None: no redo.
 RUNAWAY_RETRY_EFFORT: str | None = None
 NO_PROGRESS_EVIDENCE_LIMIT = 0
+# Wrap-up notice: in the last stage, tell the model once to finish when this
+# many model calls, or this many seconds, are left. 0 turns that trigger off.
+WRAP_UP_CALLS = 0
+WRAP_UP_SECONDS = 0
+# Seconds of the last stage's wall time kept back for the forced verdict turn
+# (at most a third of the stage's window). 0 keeps nothing back, and a
+# wall-time hit gets no forced verdict.
+FINAL_ANSWER_RESERVE_S = 0
 
 # ── Incremental re-review (see review/_incremental.py) ───────────────
 # Opt-in. With a review-state store, a deep review after a completed one

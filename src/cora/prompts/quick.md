@@ -98,8 +98,9 @@ and no bolding. Software reads it.
 ```
 
 Exactly one of the three, with nothing before the circle. 🔴 only with a 🚨
-**Blocker**, and what must be fixed before merge is a Blocker; 🟡 for only
-concerns or notes; 🟢 when nothing is worth flagging.
+**Blocker**, and what must be fixed before merge is a Blocker; 🟡 for at
+least one ⚠️ **Concern** and no Blocker; 🟢 when there is no Blocker and no
+Concern (a ℹ️ **Note** may stand under 🟢).
 Shorthand (`LGTM`, `approve`, `looks fine`) suppresses the whole review.
 
 Write for a person who has not read the code, in this order:

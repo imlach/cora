@@ -1229,9 +1229,26 @@ def test_cut_short_review_never_approves(monkeypatch, body, verdict, external_id
     assert reporter.reviews == [result]
 
 
+@pytest.mark.parametrize("cause", ["wall_time", "empty_answer"])
+def test_review_forced_after_time_or_empty_answers_never_approves(
+    monkeypatch, cause
+):
+    result, reporter, _seen = _run_deep(
+        monkeypatch,
+        t0=("🟢 looks good\n\nNo issues.", cause, cause),
+        t1_continuation=False,
+    )
+
+    assert (result.verdict, result.conclusion) == (None, "failure")
+    assert result.cut_short == cause
+    assert "Review cut short" in result.body
+    assert "looks good" not in result.body
+    assert reporter.complete_calls[-1]["conclusion"] == "failure"
+
+
 @pytest.mark.parametrize(
     ("t1_on", "expected"),
-    [(False, {"max_iterations"}), (True, set())],
+    [(False, {"max_iterations", "wall_time"}), (True, set())],
 )
 def test_t0_forces_a_verdict_only_when_no_tier_follows(monkeypatch, t1_on, expected):
     _result, _reporter, seen = _run_deep(

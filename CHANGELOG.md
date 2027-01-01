@@ -9,6 +9,14 @@ versions (e.g. `0.0.0.dev60+g257737d`).
 ## [Unreleased]
 
 ### Added
+- `CORA_WRAP_UP_CALLS` and `CORA_WRAP_UP_SECONDS` (both off by default): in the
+  last tier, tell the model once that it is close to the limit, so it can finish
+  by itself.
+- `CORA_FINAL_ANSWER_RESERVE_S` (off by default): the last deep tier keeps that
+  much of its wall time, at most a third of the window, for the forced verdict,
+  which then also follows a wall-time hit. A hung model call is cancelled at
+  that point, and an answer that arrived as the deadline passed is kept. The
+  total limit is unchanged.
 - `CORA_REVIEW_STATE_URL` accepts a comma-separated list of the nodes of one
   replicated store, tried in order, so a moving primary needs no proxy or
   Sentinel client. A single URL behaves as before.
@@ -27,6 +35,13 @@ versions (e.g. `0.0.0.dev60+g257737d`).
   opening.
 
 ### Fixed
+- Context injected mid-run no longer causes the forced verdict to be skipped.
+- A deep review whose model kept answering with nothing now gets the forced
+  verdict instead of `agent-loop-errored`. The forced verdict is retried at the
+  retry effort when it comes back empty too.
+- A required MCP server gets one more connection attempt after 3 seconds.
+- The packaged prompts now say 🟡 needs a Concern and that a Note may stand
+  under 🟢.
 - Incremental re-review: for each earlier finding, a line that says resolved
   or open now decides, and other lines that start with its number are ignored.
   An open line always wins. `resolved.` counts as resolved. A blocker still

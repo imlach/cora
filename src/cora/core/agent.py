@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
+from cora.core.spiral import WRAP_UP_MARKER
+
 if TYPE_CHECKING:
     from cora.config import ReviewerConfig
 
@@ -253,6 +255,12 @@ _READ_TOOLS = frozenset({
 })
 
 
+def _is_wrap_up_notice(part) -> bool:
+    """The wrap-up notice is not new input, so it must not reset a guard."""
+    content = getattr(part, "content", None)
+    return isinstance(content, str) and content.startswith(WRAP_UP_MARKER)
+
+
 def no_progress_tool_repetitions(messages: list) -> int:
     """Count trailing identical successful read calls, including args/results."""
     calls = {}
@@ -273,6 +281,8 @@ def no_progress_tool_repetitions(messages: list) -> int:
                     json.dumps(args, sort_keys=True, default=str),
                 )
             elif kind == "user-prompt":
+                if _is_wrap_up_notice(part):
+                    continue
                 previous, count = None, 0
             elif kind in {"tool-return", "retry-prompt"}:
                 call = calls.get(getattr(part, "tool_call_id", None))
@@ -302,7 +312,7 @@ def no_progress_evidence_repetitions(messages: list) -> int:
         reset = False
         for part in getattr(message, "parts", ()) or ():
             kind = getattr(part, "part_kind", None)
-            if kind == "user-prompt":
+            if kind == "user-prompt" and not _is_wrap_up_notice(part):
                 seen, count, grounded = set(), 0, False
                 reset = True
             elif kind in {"tool-return", "retry-prompt"}:

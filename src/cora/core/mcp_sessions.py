@@ -27,6 +27,7 @@ how an unauthenticated server is configured today (no token slot at all).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -246,6 +247,10 @@ def compose_mcp_sessions(
     return sessions
 
 
+# Pause before the one retry of a required server's connection.
+REQUIRED_RETRY_PAUSE_S = 3.0
+
+
 async def open_mcp_sessions(
     sessions: Sequence[McpServerSpec],
     *,
@@ -262,8 +267,9 @@ async def open_mcp_sessions(
     `web_enabled` booleans; a name absent from `opened` was either not
     configured or dropped after a failed optional probe.
 
-    Returns `None` (instead of a partial result) the moment a REQUIRED
-    session's probe fails — same short-circuit as the old inline check:
+    A REQUIRED session whose probe fails gets one more after a short pause.
+    Returns `None` (instead of a partial result) the moment that fails too —
+    same short-circuit as the old inline check:
     the caller maps that to `terminated_reason="mcp-connect-failed"` and
     the whole run fails rather than continuing on a reduced tool surface
     the operator didn't ask for.
@@ -273,6 +279,13 @@ async def open_mcp_sessions(
     for spec in sessions:
         probe_name = f"{spec.name}{label_suffix}"
         ok = await probe(spec.url, spec.headers, probe_name, log)
+        if not ok and spec.required:
+            await asyncio.sleep(REQUIRED_RETRY_PAUSE_S)
+            ok = await probe(spec.url, spec.headers, probe_name, log)
+            log(
+                f"agent_review iter event=mcp_connect_retry server={spec.name} "
+                f"outcome={'connected' if ok else 'failed'}"
+            )
         if not ok:
             if spec.required:
                 return None
