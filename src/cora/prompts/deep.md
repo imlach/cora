@@ -242,8 +242,9 @@ Software reads it.
 ```
 
 Exactly one of the three. 🔴 only with a 🚨
-**Blocker**, and what must be fixed before merge is a Blocker; 🟡 for only
-concerns or notes; 🟢 when nothing is worth flagging.
+**Blocker**, and what must be fixed before merge is a Blocker; 🟡 for at
+least one ⚠️ **Concern** and no Blocker; 🟢 when there is no Blocker and no
+Concern (a ℹ️ **Note** may stand under 🟢).
 A response without it in its
 first 600 characters is discarded as a reasoning leak.
 

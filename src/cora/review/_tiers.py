@@ -324,7 +324,7 @@ async def dispatch_tiers(run: ReviewRun) -> ReviewResult | None:
         # What no later tier will pick up, T0 has to finish itself.
         force_verdict_on = set()
         if policy.next_tier(0) is None or "wall_hit" not in policy.escalate_on:
-            force_verdict_on.add("max_iterations")
+            force_verdict_on |= {"max_iterations", "wall_time"}
         if not cfg.spiral_escalation:
             force_verdict_on.add("reasoning_spiral")
         (

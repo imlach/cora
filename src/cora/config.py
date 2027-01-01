@@ -153,6 +153,9 @@ class ReviewerConfig:
     openrouter_provider_preferences: dict | None = None
     no_progress_evidence_limit: int = _c.NO_PROGRESS_EVIDENCE_LIMIT
     no_progress_tool_limit: int = _c.NO_PROGRESS_TOOL_LIMIT
+    wrap_up_calls: int = _c.WRAP_UP_CALLS
+    wrap_up_seconds: int = _c.WRAP_UP_SECONDS
+    final_answer_reserve_s: int = _c.FINAL_ANSWER_RESERVE_S
     conclusion_reasoning_effort: str | None = _c.CONCLUSION_REASONING_EFFORT
     conclusion_retry_reasoning_effort: str | None = (
         _c.CONCLUSION_RETRY_REASONING_EFFORT
@@ -491,6 +494,11 @@ class ReviewerConfig:
             ),
             no_progress_tool_limit=getint(
                 "CORA_NO_PROGRESS_TOOL_LIMIT", _c.NO_PROGRESS_TOOL_LIMIT
+            ),
+            wrap_up_calls=getint("CORA_WRAP_UP_CALLS", _c.WRAP_UP_CALLS),
+            wrap_up_seconds=getint("CORA_WRAP_UP_SECONDS", _c.WRAP_UP_SECONDS),
+            final_answer_reserve_s=getint(
+                "CORA_FINAL_ANSWER_RESERVE_S", _c.FINAL_ANSWER_RESERVE_S
             ),
             conclusion_reasoning_effort=get(
                 "CORA_CONCLUSION_REASONING_EFFORT", _c.CONCLUSION_REASONING_EFFORT

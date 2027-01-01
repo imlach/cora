@@ -66,6 +66,25 @@ RUNAWAY_CHECK_PROMPT = (
 )
 
 
+# Starts the wrap-up notice; the no-progress guards look for it.
+WRAP_UP_MARKER = "[Review limit notice from the review harness, not a user message]"
+
+
+def wrap_up_notice(calls_left: int, seconds_left: int | None = None) -> str:
+    """The one notice that a review is close to its limit."""
+    calls = "1 model call" if calls_left == 1 else f"{calls_left} model calls"
+    time_left = (
+        "" if seconds_left is None else f", and about {seconds_left} seconds"
+    )
+    return (
+        f"{WRAP_UP_MARKER}\n"
+        f"This review is close to its limit: at most {calls} left, counting "
+        f"this one{time_left}. Check only what could still change the verdict, "
+        "then write the review without calling a tool. A review still asking "
+        "for tools at the limit counts as unfinished."
+    )
+
+
 def runaway_retry(response: Any) -> dict[str, Any] | None:
     """What was discarded to get `response`, or None if it is a normal turn."""
     return (getattr(response, "metadata", None) or {}).get(RUNAWAY_RETRY_KEY)
@@ -234,6 +253,23 @@ def extract_final_text(messages: Iterable[Any]) -> str:
         for p in (getattr(resp, "parts", []) or [])
         if _part_kind(p) == "text"
     )
+
+
+def is_empty_answer_exception(
+    exc: BaseException, messages: Iterable[Any]
+) -> bool:
+    """True when the run died because the model kept answering with neither
+    text nor a tool call (often thinking only), and pydantic-ai ran out of
+    output retries. Common after a forced `tool_choice="none"` turn."""
+    if "maximum output retries" not in str(exc).lower():
+        return False
+    messages = list(messages or [])
+    response = _last_model_response(messages)
+    if response is None:
+        return False
+    if any(_part_kind(p) == "tool-call" for p in getattr(response, "parts", [])):
+        return False
+    return not extract_final_text(messages).strip()
 
 
 def is_completion_ceiling_exception(exc: BaseException) -> bool:

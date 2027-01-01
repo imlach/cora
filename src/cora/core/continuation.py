@@ -44,6 +44,8 @@ from cora.core.budget import (
 )
 from cora.core.deep_review import (
     _WALL_TIME_WAIT_FOR_GRACE_S,
+    _answer_reserve,
+    _LeaveRun,
     _loaded_tool_names,
     _make_pydantic_ai_local_tools,
     _make_verdict_probe,
@@ -97,8 +99,8 @@ _UNPROCESSED_TOOL_STUB = (
 )
 
 # Last-turn elicitation, sent when the last tier runs out of iterations or
-# its reasoning does not terminate (`deep_review.py` sends it for T0 when no
-# tier follows).
+# wall time, its reasoning does not terminate, or it keeps answering with
+# nothing (`deep_review.py` sends it for T0 when no tier follows).
 #
 # Nothing in the loop ever reserved a turn for the final answer:
 # `UsageLimits(request_limit=N)` raises *before* dispatching request N+1,
@@ -218,6 +220,7 @@ async def _elicit_final_answer(
     log: Callable[[str], None],
     phase: str = "T1",
     deadline_monotonic: float | None = None,
+    bound_to_deadline: bool = False,
 ) -> str:
     """Convert a cut-off trajectory into a verdict with a tool-free turn.
 
@@ -226,7 +229,9 @@ async def _elicit_final_answer(
 
     A turn can spend its whole completion budget reasoning. It is then tried
     once more at `conclusion_retry_reasoning_effort`, where "none" also turns
-    a configured `enable_thinking` off.
+    a configured `enable_thinking` off. So is a turn that answers with nothing.
+    No attempt starts past `deadline_monotonic`; with `bound_to_deadline`
+    (a reserve is held) a running one is also cancelled there.
 
     Must be called inside the open `async with agent:` context: the
     framework still lists the MCP toolsets to build the request even when
@@ -236,6 +241,7 @@ async def _elicit_final_answer(
     answers with a tool call, `request_limit=1` trips, and we return empty.
     """
     from pydantic_ai import UsageLimits
+    from pydantic_ai.exceptions import UsageLimitExceeded
 
     from cora.core import spiral as _spiral
     from cora.core.runaway import with_reasoning_effort, without_redo
@@ -255,30 +261,42 @@ async def _elicit_final_answer(
         "event=final_answer_elicitation"
     )
     for attempt, effort in enumerate(efforts, start=1):
-        if (
-            deadline_monotonic is not None
-            and time.monotonic() >= deadline_monotonic
-        ):
+        remaining = (
+            None
+            if deadline_monotonic is None
+            else deadline_monotonic - time.monotonic()
+        )
+        if remaining is not None and remaining <= 0:
             log(f"{event} outcome=skipped reason=deadline_passed")
             break
         settings = with_reasoning_effort(model_settings, effort)
         try:
-            run = await run_counted(
-                agent,
-                budget,
-                FINAL_ANSWER_ELICITATION_PROMPT,
-                message_history=history,
-                deps=deps,
-                model_settings=settings,
-                usage_limits=UsageLimits(request_limit=1),
-                **without_redo(agent),
+            run = await asyncio.wait_for(
+                run_counted(
+                    agent,
+                    budget,
+                    FINAL_ANSWER_ELICITATION_PROMPT,
+                    message_history=history,
+                    deps=deps,
+                    model_settings=settings,
+                    usage_limits=UsageLimits(request_limit=1),
+                    **without_redo(agent),
+                ),
+                timeout=remaining if bound_to_deadline else None,
             )
+        except TimeoutError:
+            log(f"{event} outcome=timed_out attempt={attempt}")
+            break
         except Exception as exc:  # noqa: BLE001 — elicitation is best-effort
             log(
                 f"{event} outcome=errored attempt={attempt} "
                 f"detail=\"{exc!s:.120}\""
             )
-            if _spiral.is_completion_ceiling_exception(exc):
+            # `UsageLimitExceeded`: the one request came back with nothing
+            # usable and the framework wanted a second.
+            if isinstance(
+                exc, UsageLimitExceeded
+            ) or _spiral.is_completion_ceiling_exception(exc):
                 continue
             break
         account_run_usage(budget, run, log=log, fallback=fallback)
@@ -506,6 +524,19 @@ async def continue_on_t1(
     # cleanup of agent.iter() + agent context runs — see the parallel
     # comment in deep_review.py for the background.
     early_terminated_reason: str | None = None
+    # The loop died because the model kept answering with nothing.
+    empty_answer = False
+    # What context injections add to the deadline, and the time held back for
+    # the forced verdict: T1 is the last tier.
+    extended = [0.0]
+    reserve = _answer_reserve(
+        cfg, loop_deadline_monotonic, phase="T1", pr_number=pr_number, log=gha_log
+    )
+    loop_stop = (
+        None
+        if loop_deadline_monotonic is None
+        else loop_deadline_monotonic - reserve
+    )
 
     # Uncommitted-draw re-draw — same shape as T0 (deep_review.py).
     # Supplying `verdict_probe` is what arms detection.
@@ -564,7 +595,8 @@ async def continue_on_t1(
 
     try:
         async with agent:
-            async with agent.iter(
+            leave = _LeaveRun()
+            async with leave, agent.iter(
                 leadin_prompt,
                 message_history=message_history_arg,
                 deps=deps,
@@ -589,34 +621,38 @@ async def continue_on_t1(
                 usage_limits=UsageLimits(request_limit=max_iterations),
             ) as agent_run:
                 agent_run_handle = agent_run
-                if loop_deadline_monotonic is not None:
-                    remaining = loop_deadline_monotonic - time.monotonic()
-                    # Pre-pad for push-injection extensions — see the
-                    # matching block in deep_review.py for the rationale.
+                if loop_stop is not None:
+                    remaining = loop_stop - time.monotonic()
+                    # Push-injection extensions: see the matching block in
+                    # deep_review.py for the rationale.
                     from cora.core.context_refresher import (
                         INJECTION_DEADLINE_EXTENSION_S,
                         MAX_INJECTION_EXTENSIONS,
                     )
                     injection_headroom = (
                         INJECTION_DEADLINE_EXTENSION_S * MAX_INJECTION_EXTENSIONS
-                        if context_refresher is not None
+                        if context_refresher is not None and not reserve
                         else 0.0
                     )
+                    grace = (
+                        min(_WALL_TIME_WAIT_FOR_GRACE_S, reserve / 2)
+                        if reserve
+                        else _WALL_TIME_WAIT_FOR_GRACE_S
+                    )
                     wait_for_timeout = max(
-                        1.0,
-                        remaining + _WALL_TIME_WAIT_FOR_GRACE_S + injection_headroom,
+                        1.0, remaining + grace + injection_headroom
                     )
                 else:
                     wait_for_timeout = None
 
-                # No-op extend callback (presence signals to the iter
-                # helper that extensions are enabled; the outer
-                # wait_for was pre-padded above and there's no
-                # separate caller-side deadline state to mutate here).
-                def _extend_t1_deadline(_seconds: float) -> None:
-                    return None
-
                 try:
+                    ceiling = asyncio.timeout(wait_for_timeout)
+
+                    def _extend_t1_deadline(seconds: float) -> None:
+                        extended[0] += seconds
+                        if reserve:
+                            ceiling.reschedule(ceiling.when() + seconds)
+
                     inner_coro = iter_with_turn_logging(
                         agent_run,
                         caller="cora",
@@ -634,7 +670,11 @@ async def continue_on_t1(
                         # above, not `budget.max_iterations` (which
                         # stays at T0's construction value).
                         on_tool_call=budget.add_tool_call,
-                        loop_deadline_monotonic=loop_deadline_monotonic,
+                        loop_deadline_monotonic=loop_stop,
+                        keep_late_answer=bool(reserve),
+                        request_limit=max_iterations,
+                        wrap_up_calls=cfg.wrap_up_calls if cfg is not None else 0,
+                        wrap_up_seconds=cfg.wrap_up_seconds if cfg is not None else 0,
                         # Per-turn hard cap — same reasoning as T0
                         # (`ModelSettings(timeout=…)` is httpx
                         # read_timeout, useless against steady-stream
@@ -656,9 +696,7 @@ async def continue_on_t1(
                             cfg.thinking_budget_tokens if cfg is not None else 0
                         ),
                     )
-                    if wait_for_timeout is not None:
-                        await asyncio.wait_for(inner_coro, timeout=wait_for_timeout)
-                    else:
+                    async with ceiling:
                         await inner_coro
                     result = agent_run.result
                     # Snapshot the trajectory on the clean path too, not
@@ -739,19 +777,25 @@ async def continue_on_t1(
                     # `agent-loop-errored` mapping via the outer handler.
                     from cora.core import spiral as _spiral
 
-                    if not (
-                        redraw_on and _spiral.is_completion_ceiling_exception(exc)
-                    ):
-                        raise
-                    print(
-                        f"::warning::T1 hit the completion ceiling mid-commit "
-                        f"({exc!s:.120}) — re-drawing once"
-                    )
                     try:
                         messages = list(agent_run.all_messages())
                     except Exception:  # noqa: BLE001
                         messages = []
-                    redraw_from_turn = turn_counter[0]
+                    if redraw_on and _spiral.is_completion_ceiling_exception(exc):
+                        print(
+                            f"::warning::T1 hit the completion ceiling mid-commit "
+                            f"({exc!s:.120}) — re-drawing once"
+                        )
+                        redraw_from_turn = turn_counter[0]
+                    elif _spiral.is_empty_answer_exception(exc, messages):
+                        gha_log(
+                            f"agent_review iter pr_number={pr_number} phase=T1 "
+                            f"event=empty_answer turn={turn_counter[0]}"
+                        )
+                        empty_answer = True
+                        early_terminated_reason = f"agent-loop-errored: {exc!r}"
+                    else:
+                        raise
                 except (TimeoutError, WallTimeExceeded) as exc:
                     overshoot = (
                         getattr(exc, "overshoot_s", None)
@@ -773,7 +817,14 @@ async def continue_on_t1(
                         else f"asyncio.wait_for fired ({exc!s})"
                     )
                     print(f"::warning::T1 continuation hit wall-time guard ({detail})")
+                    try:
+                        messages = list(agent_run.all_messages())
+                    except Exception:  # noqa: BLE001
+                        messages = []
                     early_terminated_reason = "wall_time"
+                    if reserve and isinstance(exc, TimeoutError):
+                        leave.leaving = True
+                        raise
 
             # Uncommitted-draw re-draw — inside `async with agent`, so
             # the MCP sessions stay warm. Re-sends the exact payload
@@ -882,20 +933,27 @@ async def continue_on_t1(
                                 redraw_tool_calls=len(redraw_tools),
                             )
 
-            # No body because the turns ran out, or because the model's
-            # reasoning did not terminate. T1 is the last tier, so spend a
-            # tool-free turn eliciting a verdict from the trajectory it
-            # already built. Inside `async with agent` so the toolsets are
-            # still listable.
+            # No body because the turns or the loop's time ran out, the model's
+            # reasoning did not terminate, or it kept answering with nothing.
+            # T1 is the last tier, so spend a tool-free turn eliciting a
+            # verdict from the trajectory it already built. Inside `async with
+            # agent` so the toolsets are still listable.
             #
-            # Not for `wall_time` or `per_call_timeout`: there the clock ran
-            # out, and another model call is what that path cannot afford.
+            # `wall_time` only with a reserve held back above: without one the
+            # clock has run out. Not for
+            # `per_call_timeout`: a backend that just stalled would likely
+            # stall again.
             if result is None:
                 from cora.core import spiral as _spiral
 
                 history = messages
-                if early_terminated_reason == "max_iterations":
-                    cut_cause = "max_iterations"
+                if early_terminated_reason == "max_iterations" or (
+                    early_terminated_reason == "wall_time" and reserve
+                ):
+                    cut_cause = early_terminated_reason
+                elif empty_answer:
+                    cut_cause = "empty_answer"
+                    history = _spiral.committed_prefix(messages)
                 elif (
                     early_terminated_reason is None
                     and redraw_from_turn is not None
@@ -914,7 +972,9 @@ async def continue_on_t1(
                     # from inside `async with agent` skips the accounting
                     # below, and a raising context-exit would land in the
                     # outer handler and lose the reason.
-                    grounding_failed = True
+                    # A wall-hit or empty answers keep their own reason.
+                    grounding_failed = cut_cause not in ("wall_time", "empty_answer")
+                    cut_cause = cut_cause if grounding_failed else None
                 else:
                     elicited_body = await _elicit_final_answer(
                         agent,
@@ -943,7 +1003,12 @@ async def continue_on_t1(
                         fallback=f"unknown (T1 on {t1_model_alias}, no header or body model)",
                         pr_number=pr_number,
                         log=gha_log,
-                        deadline_monotonic=loop_deadline_monotonic,
+                        deadline_monotonic=(
+                            None
+                            if loop_deadline_monotonic is None
+                            else loop_deadline_monotonic + extended[0]
+                        ),
+                        bound_to_deadline=bool(reserve),
                     )
     except Exception as exc:  # noqa: BLE001
         # See deep_review.py for the rationale — preserve an inner

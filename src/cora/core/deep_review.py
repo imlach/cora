@@ -131,6 +131,55 @@ def _merge_extra_bodies(*bodies: dict[str, Any]) -> dict[str, Any]:
     return merged
 
 
+def _answer_reserve(
+    cfg: ReviewerConfig | None,
+    deadline_monotonic: float | None,
+    *,
+    phase: str,
+    pr_number: str,
+    log: Callable[[str], None],
+) -> float:
+    """Seconds the loop gives up before its deadline, so the forced verdict
+    turn still fits inside it. At most a third of the window that is left."""
+    from cora.core import config as _c
+
+    reserve = (
+        cfg.final_answer_reserve_s if cfg is not None else _c.FINAL_ANSWER_RESERVE_S
+    )
+    if deadline_monotonic is None or reserve <= 0:
+        return 0.0
+    window = max(0.0, deadline_monotonic - time.monotonic())
+    reserve = min(float(reserve), window / 3)
+    log(
+        f"agent_review iter pr_number={pr_number} phase={phase} "
+        f"event=answer_reserve reserve_s={reserve:.0f} window_s={window:.0f}"
+    )
+    return reserve
+
+
+class _LeaveRun:
+    """Wraps `agent.iter` so a run can be left with an error on purpose.
+
+    Cancelling a step does not cancel the model call behind it, and a clean
+    exit from the run waits for that call. Leaving with an error cancels it,
+    which surfaces as a `CancelledError` that nobody asked for."""
+
+    def __init__(self) -> None:
+        self.leaving = False
+
+    async def __aenter__(self) -> _LeaveRun:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> bool:
+        return (
+            self.leaving
+            and exc_type is not None
+            and issubclass(exc_type, (asyncio.CancelledError, TimeoutError))
+            # A real cancellation of this task still goes through.
+            and not asyncio.current_task().cancelling()
+        )
+
+
 def _make_verdict_probe(cfg: ReviewerConfig | None) -> Callable[[str], bool]:
     """`(text) -> bool`: does this response body already carry a
     parseable verdict?
@@ -456,8 +505,10 @@ async def deep_review_call(
     # tools. None → LocalGitProvider (the in-CI checkout), the
     # default behaviour.
     git_provider: GitProvider | None = None,
-    # Causes ("max_iterations", "reasoning_spiral") no later tier picks up,
-    # so this run must end with a verdict turn of its own.
+    # Causes ("max_iterations", "wall_time", "reasoning_spiral") no later tier
+    # picks up, so this run must end with a verdict turn of its own. Naming a
+    # wall-hit also marks this as the last tier for the wrap-up notice and the
+    # answer reserve. "wall_time" gets that turn only when a reserve is held.
     force_verdict_on: frozenset[str] = frozenset(),
 ) -> tuple[str, str | None, list[str], list]:
     """Drive one deep-mode review run. Returns
@@ -505,7 +556,8 @@ async def deep_review_call(
         back empty, ONE bounded recovery `agent.run` re-seeded with the
         captured partial reasoning + a "conclude now" directive (see
         `cora.core.spiral`).
-      - Forced verdict: for a cause in `force_verdict_on`, a run that would
+      - Forced verdict: for a cause in `force_verdict_on`, and always when the
+        model's empty answers exhaust the output retries, a run that would
         end without a body spends one tool-free turn writing the review from
         the evidence gathered. It returns `(body, cause, …)` with
         `budget.cut_short` set, so the review cannot approve.
@@ -669,6 +721,26 @@ async def deep_review_call(
     # `wall_time` reason with `agent-loop-errored:`. Observed in
     # early runs — fixed alongside.
     early_terminated_reason: str | None = None
+    # The loop died because the model kept answering with nothing.
+    empty_answer = False
+
+    # Time held back for the forced verdict, and what context injections add
+    # to the deadline. `reserve` is 0 when a later tier picks up a wall-hit.
+    wall_forced = "wall_time" in force_verdict_on
+    reserve = (
+        _answer_reserve(
+            cfg, loop_deadline_monotonic, phase="T0", pr_number=pr_number,
+            log=gha_log,
+        )
+        if wall_forced
+        else 0.0
+    )
+    extended = [0.0]
+    loop_stop = (
+        None
+        if loop_deadline_monotonic is None
+        else loop_deadline_monotonic - reserve
+    )
 
     # Per-call output budget — must fit the model's `<think>` trace AND the
     # turn's text/tool-call. See `_c.DEEP_MAX_OUTPUT_TOKENS`.
@@ -729,7 +801,8 @@ async def deep_review_call(
             # when `UsageLimitExceeded` fires inside the loop and
             # (b) emit per-turn structured log lines via
             # `iter_with_turn_logging`.
-            async with agent.iter(
+            leave = _LeaveRun()
+            async with leave, agent.iter(
                 initial_user_prompt,
                 deps=deps,
                 model_settings=ModelSettings(
@@ -762,44 +835,42 @@ async def deep_review_call(
                 # (which only fires between nodes). The in-loop check
                 # still produces the cleaner WallTimeExceeded path
                 # most of the time; this is just the backstop.
-                if loop_deadline_monotonic is not None:
-                    remaining = loop_deadline_monotonic - time.monotonic()
-                    # Pre-pad the outer wait_for cap by the worst-case
-                    # injection extension budget so a mid-run deadline
-                    # bump (push context injection) doesn't get
-                    # back-stopped by the wait_for firing early. The
-                    # in-loop check is the primary deadline trip; the
-                    # outer wait_for stays generous so it only kicks
-                    # in for truly hung calls.
+                if loop_stop is not None:
+                    remaining = loop_stop - time.monotonic()
+                    # Without a reserve, pre-pad the cap by the
+                    # worst-case injection extension budget so a mid-run
+                    # deadline bump (push context injection) doesn't get
+                    # back-stopped early. With one, the ceiling stays
+                    # tight and moves with each extension instead, so a
+                    # hung call cannot eat the reserve.
                     from cora.core.context_refresher import (
                         INJECTION_DEADLINE_EXTENSION_S,
                         MAX_INJECTION_EXTENSIONS,
                     )
                     injection_headroom = (
                         INJECTION_DEADLINE_EXTENSION_S * MAX_INJECTION_EXTENSIONS
-                        if context_refresher is not None
+                        if context_refresher is not None and not reserve
                         else 0.0
                     )
+                    grace = (
+                        min(_WALL_TIME_WAIT_FOR_GRACE_S, reserve / 2)
+                        if reserve
+                        else _WALL_TIME_WAIT_FOR_GRACE_S
+                    )
                     wait_for_timeout = max(
-                        1.0,
-                        remaining + _WALL_TIME_WAIT_FOR_GRACE_S + injection_headroom,
+                        1.0, remaining + grace + injection_headroom
                     )
                 else:
                     wait_for_timeout = None
 
-                # When the refresher pushes new context, the in-loop
-                # `iter_with_turn_logging` mirror is bumped directly
-                # via its internal `_current_deadline`. We also expose
-                # an extend callback here that's a no-op on the
-                # caller side — the outer `wait_for` was pre-padded
-                # above for the cap, and there's no separate caller-
-                # side deadline state to mutate in T0's shape. The
-                # callback existing (rather than being None) is what
-                # tells the iter helper that extensions are wired.
-                def _extend_t0_deadline(_seconds: float) -> None:
-                    return None
-
                 try:
+                    ceiling = asyncio.timeout(wait_for_timeout)
+
+                    def _extend_t0_deadline(seconds: float) -> None:
+                        extended[0] += seconds
+                        if reserve:
+                            ceiling.reschedule(ceiling.when() + seconds)
+
                     inner_coro = iter_with_turn_logging(
                         agent_run,
                         caller="cora",
@@ -815,7 +886,17 @@ async def deep_review_call(
                         # which `reason_if_over` uses for the
                         # max-iterations cap.
                         on_tool_call=budget.add_tool_call,
-                        loop_deadline_monotonic=loop_deadline_monotonic,
+                        loop_deadline_monotonic=loop_stop,
+                        keep_late_answer=bool(reserve),
+                        request_limit=max_iterations,
+                        wrap_up_calls=(
+                            cfg.wrap_up_calls
+                            if cfg is not None and "max_iterations" in force_verdict_on
+                            else 0
+                        ),
+                        wrap_up_seconds=(
+                            cfg.wrap_up_seconds if cfg is not None and wall_forced else 0
+                        ),
                         # Per-turn hard cap. `ModelSettings(timeout=…)`
                         # below becomes httpx's read_timeout for
                         # streaming responses and only fires on
@@ -844,9 +925,7 @@ async def deep_review_call(
                             cfg.thinking_budget_tokens if cfg is not None else 0
                         ),
                     )
-                    if wait_for_timeout is not None:
-                        await asyncio.wait_for(inner_coro, timeout=wait_for_timeout)
-                    else:
+                    async with ceiling:
                         await inner_coro
                     result = agent_run.result
                     messages = list(agent_run.all_messages())
@@ -952,6 +1031,9 @@ async def deep_review_call(
                     except Exception:  # noqa: BLE001
                         messages = []
                     early_terminated_reason = "wall_time"
+                    if reserve and isinstance(exc, TimeoutError):
+                        leave.leaving = True
+                        raise
                 except UnexpectedModelBehavior as exc:
                     # pydantic-ai's own completion-ceiling raise. The
                     # boundary check above already catches the common
@@ -972,6 +1054,14 @@ async def deep_review_call(
                         )
                         messages = snapshot
                         redraw_from_turn = turn_counter[0]
+                    elif _spiral.is_empty_answer_exception(exc, snapshot):
+                        gha_log(
+                            f"agent_review iter pr_number={pr_number} phase=T0 "
+                            f"event=empty_answer turn={turn_counter[0]}"
+                        )
+                        messages = snapshot
+                        empty_answer = True
+                        early_terminated_reason = f"agent-loop-errored: {exc!r}"
                     elif spiral_on and _spiral.is_reasoning_spiral(snapshot):
                         # Bounded conclude-now recovery (opt-in) — the
                         # second rung, reached when the re-draw is off.
@@ -1292,18 +1382,25 @@ async def deep_review_call(
 
     failed_reason = early_terminated_reason or spiral_failure
     cut_cause = (
-        "max_iterations"
+        "empty_answer"
+        if empty_answer
+        else failed_reason
         if failed_reason == "max_iterations"
+        # Without a reserve there is no time left to ask in.
+        or (failed_reason == "wall_time" and reserve)
         else "reasoning_spiral"
         if spiral_failure
         else None
     )
-    if cut_cause in force_verdict_on:
+    # No later tier picks up empty answers, so they need no opt-in.
+    if cut_cause == "empty_answer" or cut_cause in force_verdict_on:
         from cora.core import spiral as _spiral
         from cora.core.continuation import _elicit_final_answer
 
         history = (
-            _spiral.committed_prefix(messages) if spiral_failure else messages
+            _spiral.committed_prefix(messages)
+            if spiral_failure or empty_answer
+            else messages
         )
         body = ""
         if not contract_armed or initial_tool_contract_satisfied(
@@ -1336,7 +1433,12 @@ async def deep_review_call(
                         pr_number=pr_number,
                         log=gha_log,
                         phase="T0",
-                        deadline_monotonic=loop_deadline_monotonic,
+                        deadline_monotonic=(
+                            None
+                            if loop_deadline_monotonic is None
+                            else loop_deadline_monotonic + extended[0]
+                        ),
+                        bound_to_deadline=bool(reserve),
                     )
             except Exception as exc:  # noqa: BLE001 — keep the loop's reason
                 gha_log(f"deep mode forced verdict failed: {exc!r}")

@@ -1,7 +1,8 @@
 """The one place an unfinished review is kept from passing.
 
 A review is unfinished when the run behind its body did not finish:
-it was written after the iteration cap or a reasoning spiral, salvaged,
+it was written after the iteration cap, the time limit, empty answers or a
+reasoning spiral, salvaged,
 produced by a conclude-now recovery turn, cut off at the output limit, or
 rewritten by the leak retry from only part of the answer. The run that writes
 the body records that in `Budget.cut_short`; nothing else decides it. Runs
@@ -27,6 +28,8 @@ from cora.review._state import ReviewRun
 
 _CAUSES = {
     "max_iterations": "it reached the iteration limit",
+    "wall_time": "it reached the time limit",
+    "empty_answer": "the model stopped without writing an answer",
     "reasoning_spiral": "the model's reasoning did not finish",
     "output_limit": "the model's answer hit its output limit",
     "partial_rewrite": "its verdict was rewritten from only the start of a "
