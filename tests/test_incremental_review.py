@@ -951,6 +951,7 @@ def test_redis_store_key_ttl_and_timeouts(monkeypatch):
 
     module("redis", Redis=Client)
     module("redis.backoff", NoBackoff=object)
+    module("redis.exceptions", RedisError=type("RedisError", (Exception,), {}))
     module("redis.retry", Retry=lambda backoff, retries: ("retry", retries))
 
     store = ReviewStateStore.from_config(_redis_cfg())
@@ -964,6 +965,65 @@ def test_redis_store_key_ttl_and_timeouts(monkeypatch):
     assert (kwargs["username"], kwargs["password"]) == ("cora", "pw")
     assert kwargs["socket_timeout"] == kwargs["socket_connect_timeout"] == c.REVIEW_STATE_TIMEOUT_S
     assert kwargs["retry"] == ("retry", 0)
+
+
+def _fake_nodes(monkeypatch, nodes):
+    """A `redis` module where each URL's host picks a node's behaviour."""
+    error = type("RedisError", (Exception,), {})
+    seen: dict = {"tried": [], "kwargs": []}
+
+    class Client:
+        def __init__(self, host):
+            self.host = host
+
+        @classmethod
+        def from_url(cls, url, **kwargs):
+            seen["kwargs"].append(kwargs)
+            return cls(url.removeprefix("redis://").split(":")[0])
+
+        def get(self, key):
+            seen["tried"].append(self.host)
+            if nodes[self.host] == "down":
+                raise error(self.host)
+            return b"state"
+
+        def set(self, key, value, ex):
+            seen["tried"].append(self.host)
+            if nodes[self.host] != "primary":
+                raise error(self.host)
+
+    for name, attrs in (
+        ("redis", {"Redis": Client}),
+        ("redis.backoff", {"NoBackoff": object}),
+        ("redis.exceptions", {"RedisError": error}),
+        ("redis.retry", {"Retry": lambda backoff, retries: None}),
+    ):
+        mod = types.ModuleType(name)
+        mod.__dict__.update(attrs)
+        monkeypatch.setitem(sys.modules, name, mod)
+    urls = ", ".join(f"redis://{host}:6379" for host in nodes)
+    return ReviewStateStore.from_config(_redis_cfg(CORA_REVIEW_STATE_URL=urls)), seen, error
+
+
+def test_several_addresses_are_tried_in_turn(monkeypatch):
+    store, seen, _ = _fake_nodes(monkeypatch, {"a": "down", "b": "replica", "c": "primary"})
+    assert store.load("o/r", "1") == b"state"
+    assert seen["tried"] == ["a", "b"]
+    seen["tried"].clear()
+    store.save("o/r", "1", b"x")
+    assert seen["tried"] == ["a", "b", "c"]
+    shares = [k["socket_timeout"] for k in seen["kwargs"]]
+    assert shares == [k["socket_connect_timeout"] for k in seen["kwargs"]]
+    assert sum(shares) == pytest.approx(c.REVIEW_STATE_TIMEOUT_S)
+
+
+def test_no_address_answering_raises_for_the_engine_to_handle(monkeypatch):
+    store, seen, error = _fake_nodes(monkeypatch, {"a": "down", "b": "down"})
+    with pytest.raises(error):
+        store.load("o/r", "1")
+    with pytest.raises(error):
+        store.save("o/r", "1", b"x")
+    assert seen["tried"] == ["a", "b", "a", "b"]
 
 
 def test_compare_calls_escape_the_base_ref_and_keep_carriage_returns(monkeypatch):

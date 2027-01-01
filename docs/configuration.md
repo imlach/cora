@@ -88,7 +88,7 @@ commit. The verdict still covers the whole PR. Quick mode is unaffected.
 | Variable | Purpose |
 | --- | --- |
 | `CORA_INCREMENTAL_REVIEW` | Set to `true` to enable. Default `false` |
-| `CORA_REVIEW_STATE_URL` | `redis://` or `rediss://` URL without credentials, for example `redis://localhost:6379`. Unset means no store, so every review is full |
+| `CORA_REVIEW_STATE_URL` | `redis://` or `rediss://` URL without credentials, for example `redis://localhost:6379`. Several comma-separated URLs name the nodes of one replicated store: each call tries them in order until one answers, so writes reach the primary. Unset means no store, so every review is full |
 | `CORA_REVIEW_STATE_USERNAME` | Optional store username |
 | `CORA_REVIEW_STATE_PASSWORD` | Optional store password |
 | `CORA_REVIEW_STATE_TTL_S` | How long a review is remembered (default 259200, three days) |
